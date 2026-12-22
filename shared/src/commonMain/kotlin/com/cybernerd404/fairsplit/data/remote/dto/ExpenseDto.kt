@@ -3,6 +3,7 @@ package com.cybernerd404.fairsplit.data.remote.dto
 import com.cybernerd404.fairsplit.domain.model.Expense
 import com.cybernerd404.fairsplit.domain.model.ExpenseCategory
 import com.cybernerd404.fairsplit.domain.model.MemberShare
+import com.cybernerd404.fairsplit.domain.model.SyncStatus
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -38,7 +39,8 @@ data class ExpenseDto(
     val yourShare: Double = 0.0,
     val yourBalanceImpact: Double = 0.0,
     val createdBy: MemberDto? = null,
-    val createdAtTime: String = "Just now"
+    val createdAtTime: String = "Just now",
+    val syncStatus: String = "SYNCED"
 ) {
     fun toDomain(currentUserId: String? = null, currentUserName: String? = null): Expense {
         val catEnum = try {
@@ -67,6 +69,12 @@ data class ExpenseDto(
             else -> 0.0
         }
 
+        val domainSyncStatus = try {
+            SyncStatus.valueOf(syncStatus)
+        } catch (_: Exception) {
+            SyncStatus.SYNCED
+        }
+
         return Expense(
             id = id,
             epicId = epicId,
@@ -83,7 +91,8 @@ data class ExpenseDto(
             yourShare = myShare,
             yourBalanceImpact = myImpact,
             createdBy = createdBy?.toDomain(myId, myName) ?: domainPaidBy,
-            createdAtTime = createdAtTime
+            createdAtTime = createdAtTime,
+            syncStatus = domainSyncStatus
         )
     }
 }
@@ -104,5 +113,6 @@ fun Expense.toDto(): ExpenseDto = ExpenseDto(
     yourShare = yourShare,
     yourBalanceImpact = yourBalanceImpact,
     createdBy = createdBy.toDto(),
-    createdAtTime = createdAtTime
+    createdAtTime = createdAtTime,
+    syncStatus = syncStatus.name
 )

@@ -65,7 +65,8 @@ class ProfileSetupScreen : Screen {
                 viewModel.setAvatar(path)
                 showAvatarPicker = false
             },
-            onPermissionDenied = { _ -> }
+            onPermissionDenied = { _ -> },
+            folder = "avatars"
         )
 
         // Navigation on successful profile completion
@@ -339,7 +340,7 @@ class ProfileSetupScreen : Screen {
                             OutlinedTextField(
                                 value = upiId,
                                 onValueChange = { viewModel.updateUpiId(it) },
-                                placeholder = { Text("e.g. username@upi", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
+                                placeholder = { Text("e.g. name@okhdfcbank", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),

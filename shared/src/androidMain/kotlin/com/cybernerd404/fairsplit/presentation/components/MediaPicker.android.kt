@@ -11,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.cybernerd404.fairsplit.data.local.compressReceiptImageFile
+import com.cybernerd404.fairsplit.data.local.savePendingReceiptBytes
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
 import io.github.aakira.napier.Napier
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +28,9 @@ private const val KEY_PENDING_CAM = "key_pending_camera_path"
 @Composable
 actual fun rememberMediaPickerLauncher(
     onImagePicked: (uri: String) -> Unit,
-    onPermissionDenied: ((permission: String) -> Unit)?
+    onPermissionDenied: ((permission: String) -> Unit)?,
+    onImagePickedWithBase64: ((uri: String, base64: String?) -> Unit)?,
+    folder: String
 ): MediaPickerLauncher {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -40,24 +44,48 @@ actual fun rememberMediaPickerLauncher(
         }
     }
 
-    // Helper to upload image in background and return URL
+    // Helper to compress image, upload to Supabase via backend, or persist offline for OutboxSyncManager
     fun uploadAndDeliverImage(file: File, fallbackUri: String? = null) {
         coroutineScope.launch(Dispatchers.IO) {
-            try {
-                if (file.exists() && file.length() > 0) {
-                    val bytes = file.readBytes()
-                    val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                    val remoteUrl = syncDataSource?.uploadImage(file.name, base64, "image/jpeg")
-                    withContext(Dispatchers.Main) {
-                        onImagePicked(remoteUrl ?: file.absolutePath)
-                    }
-                    return@launch
-                }
+            val compressedBytes = try {
+                if (file.exists() && file.length() > 0) compressReceiptImageFile(file) else null
+            } catch (e: Exception) {
+                Napier.w("Image compression failed: ${e.message}")
+                null
+            }
+            val base64 = compressedBytes?.let {
+                android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)
+            }
+
+            val remoteUrl = try {
+                if (base64 != null) {
+                    syncDataSource?.uploadImage(file.name, base64, "image/jpeg", folder)
+                } else null
             } catch (e: Exception) {
                 Napier.w("Image upload failed: ${e.message}")
+                null
             }
+
+            val finalUri = if (!remoteUrl.isNullOrBlank()) {
+                // Cleanup temporary cache capture once uploaded to Supabase
+                runCatching { file.delete() }
+                remoteUrl
+            } else if (compressedBytes != null && compressedBytes.isNotEmpty()) {
+                // Save compressed copy in app filesDir/pending_receipts so OS cache cleanup never deletes offline receipts
+                runCatching {
+                    val savedFile = savePendingReceiptBytes(context, compressedBytes, file.name)
+                    runCatching { file.delete() }
+                    savedFile.absolutePath
+                }.getOrElse {
+                    if (file.exists()) file.absolutePath else fallbackUri ?: ""
+                }
+            } else {
+                if (file.exists()) file.absolutePath else fallbackUri ?: ""
+            }
+
             withContext(Dispatchers.Main) {
-                onImagePicked(if (file.exists()) file.absolutePath else fallbackUri ?: "")
+                onImagePicked(finalUri)
+                onImagePickedWithBase64?.invoke(finalUri, base64)
             }
         }
     }

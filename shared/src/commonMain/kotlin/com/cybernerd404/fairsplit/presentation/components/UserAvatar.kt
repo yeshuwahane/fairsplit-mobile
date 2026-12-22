@@ -35,14 +35,15 @@ fun UserAvatar(
     showEditBadge: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
+    val cleanUrl = avatarUrl?.trim()?.takeIf { it.isNotBlank() }
     val initials = if (avatarInitials.isNotBlank()) avatarInitials else name.take(2).uppercase().ifEmpty { "ME" }
-    val isEmoji = avatarUrl?.startsWith("avatar_") == true || (avatarUrl != null && avatarUrl.length <= 4 && !avatarUrl.contains("/") && !avatarUrl.contains(":"))
-    val isImage = avatarUrl != null && !isEmoji && (
-        avatarUrl.startsWith("http://") || 
-        avatarUrl.startsWith("https://") || 
-        avatarUrl.startsWith("content://") || 
-        avatarUrl.startsWith("file://") || 
-        avatarUrl.startsWith("/")
+    val isEmoji = cleanUrl?.startsWith("avatar_") == true || (cleanUrl != null && cleanUrl.length <= 4 && !cleanUrl.contains("/") && !cleanUrl.contains(":"))
+    val isImage = cleanUrl != null && !isEmoji && (
+        cleanUrl.startsWith("http://", ignoreCase = true) ||
+        cleanUrl.startsWith("https://", ignoreCase = true) ||
+        cleanUrl.startsWith("content://", ignoreCase = true) ||
+        cleanUrl.startsWith("file://", ignoreCase = true) ||
+        cleanUrl.startsWith("/")
     )
 
     val emojiMap = mapOf(
@@ -72,15 +73,21 @@ fun UserAvatar(
         ) {
             when {
                 isImage -> {
+                    Text(
+                        text = initials,
+                        fontSize = fontSize,
+                        fontWeight = FontWeight.Bold,
+                        color = FairSplitColors.PrimaryGreen
+                    )
                     AsyncImage(
-                        model = avatarUrl,
+                        model = cleanUrl,
                         contentDescription = name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize().clip(CircleShape)
                     )
                 }
                 isEmoji -> {
-                    val emoji = emojiMap[avatarUrl] ?: avatarUrl ?: "👤"
+                    val emoji = emojiMap[cleanUrl] ?: cleanUrl ?: "👤"
                     Text(
                         text = emoji,
                         fontSize = (fontSize.value * 1.3).sp,

@@ -5,8 +5,12 @@ import com.cybernerd404.fairsplit.data.utils.getCurrentFormattedTime
 import com.cybernerd404.fairsplit.data.utils.getCurrentTimestamp
 import com.cybernerd404.fairsplit.domain.engine.ExpenseCalculationEngine
 import com.cybernerd404.fairsplit.domain.model.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object MockDataProvider {
+
+    private val LEGACY_MOCK_IDS = setOf("epic_goa_trip", "epic_mumbai_flat", "epic_turf")
 
     // Color palette for member avatars
     val avatarColors = listOf(0xFF10B981, 0xFF6366F1, 0xFFF59E0B, 0xFFEC4899, 0xFF8B5CF6, 0xFF06B6D4, 0xFFF97316)
@@ -27,11 +31,37 @@ object MockDataProvider {
     // Live in-memory Epics list
     val allEpics = mutableListOf<Epic>()
 
+    // Reactive StateFlow for Epics
+    private val _epicsFlow = MutableStateFlow<List<Epic>>(emptyList())
+    val epicsFlow = _epicsFlow.asStateFlow()
+
     // Live transactions list
     val allTransactions = mutableListOf<Transaction>()
 
     // Live Audit Activities History list
     val allActivities = mutableListOf<ActivityEntry>()
+
+    // ID redirect maps when temporary/local IDs are remapped to server-assigned UUIDs
+    val remappedEpicIds = mutableMapOf<String, String>()
+    val remappedExpenseIds = mutableMapOf<String, String>()
+
+    fun resolveEpicId(epicId: String): String {
+        var current = epicId
+        val visited = mutableSetOf<String>()
+        while (remappedEpicIds.containsKey(current) && visited.add(current)) {
+            current = remappedEpicIds[current]!!
+        }
+        return current
+    }
+
+    fun resolveExpenseId(expenseId: String): String {
+        var current = expenseId
+        val visited = mutableSetOf<String>()
+        while (remappedExpenseIds.containsKey(current) && visited.add(current)) {
+            current = remappedExpenseIds[current]!!
+        }
+        return current
+    }
 
     init {
         initializeData()
@@ -46,6 +76,7 @@ object MockDataProvider {
             LocalDatabase.saveUserProfile(currentUserProfile)
             LocalDatabase.saveUserPreferences(currentUserPreferences)
             LocalDatabase.markDatabaseInitialized()
+            _epicsFlow.value = allEpics.toList()
         } catch (e: Exception) {
             io.github.aakira.napier.Napier.w("Persist state error: ${e.message}")
         }
@@ -56,12 +87,13 @@ object MockDataProvider {
         val name = profile.name.ifBlank { "You" }
         val initials = if (profile.avatarInitials.isNotBlank()) profile.avatarInitials else name.take(2).uppercase().ifEmpty { "ME" }
         val avatarUrl = profile.avatarUrl
+        val upiId = profile.upiId.ifBlank { null }
 
         // Update all occurrences of current user member across epics, expenses, transactions
         allEpics.forEachIndexed { epicIndex, epic ->
             val updatedMembers = epic.members.map { m ->
                 if (m.isCurrentUser || m.id == profile.id || m.id == "m1") {
-                    m.copy(id = profile.id.ifBlank { m.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl)
+                    m.copy(id = profile.id.ifBlank { m.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl, upiId = upiId)
                 } else m
             }
             allEpics[epicIndex] = epic.copy(members = updatedMembers)
@@ -70,11 +102,11 @@ object MockDataProvider {
         expensesByEpicId.forEach { (epicId, expenses) ->
             expenses.forEachIndexed { expIndex, exp ->
                 val updatedPaidBy = if (exp.paidBy.isCurrentUser || exp.paidBy.id == profile.id || exp.paidBy.id == "m1") {
-                    exp.paidBy.copy(id = profile.id.ifBlank { exp.paidBy.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl)
+                    exp.paidBy.copy(id = profile.id.ifBlank { exp.paidBy.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl, upiId = upiId)
                 } else exp.paidBy
                 val updatedParticipants = exp.participants.map { p ->
                     if (p.isCurrentUser || p.id == profile.id || p.id == "m1") {
-                        p.copy(id = profile.id.ifBlank { p.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl)
+                        p.copy(id = profile.id.ifBlank { p.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl, upiId = upiId)
                     } else p
                 }
                 expenses[expIndex] = exp.copy(paidBy = updatedPaidBy, participants = updatedParticipants)
@@ -83,17 +115,17 @@ object MockDataProvider {
 
         allTransactions.forEachIndexed { txIndex, tx ->
             val updatedFrom = if (tx.fromMember.isCurrentUser || tx.fromMember.id == profile.id || tx.fromMember.id == "m1") {
-                tx.fromMember.copy(id = profile.id.ifBlank { tx.fromMember.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl)
+                tx.fromMember.copy(id = profile.id.ifBlank { tx.fromMember.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl, upiId = upiId)
             } else tx.fromMember
             val updatedTo = if (tx.toMember.isCurrentUser || tx.toMember.id == profile.id || tx.toMember.id == "m1") {
-                tx.toMember.copy(id = profile.id.ifBlank { tx.toMember.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl)
+                tx.toMember.copy(id = profile.id.ifBlank { tx.toMember.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl, upiId = upiId)
             } else tx.toMember
             allTransactions[txIndex] = tx.copy(fromMember = updatedFrom, toMember = updatedTo)
         }
 
         allActivities.forEachIndexed { actIndex, act ->
             val updatedActor = if (act.actor.isCurrentUser || act.actor.id == profile.id || act.actor.id == "m1") {
-                act.actor.copy(id = profile.id.ifBlank { act.actor.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl)
+                act.actor.copy(id = profile.id.ifBlank { act.actor.id }, name = name, avatarInitials = initials, avatarUrl = avatarUrl, upiId = upiId)
             } else act.actor
             allActivities[actIndex] = act.copy(actor = updatedActor)
         }
@@ -134,7 +166,7 @@ object MockDataProvider {
 
         // Clean out any legacy mock epics and deduplicate historical epics
         if (!savedEpics.isNullOrEmpty()) {
-            val userEpics = savedEpics.filter { !it.id.startsWith("epic_goa") && !it.id.startsWith("epic_mumbai") && !it.id.startsWith("epic_turf") }
+            val userEpics = savedEpics.filter { it.id !in LEGACY_MOCK_IDS }
             val uniqueEpics = userEpics.distinctBy {
                 if (it.inviteCode.isNotBlank()) it.inviteCode.lowercase() else it.id
             }
@@ -142,22 +174,23 @@ object MockDataProvider {
             allEpics.addAll(uniqueEpics)
         }
         if (savedExpenses.isNotEmpty()) {
-            val userExpenses = savedExpenses.filterKeys { !it.startsWith("epic_goa") && !it.startsWith("epic_mumbai") && !it.startsWith("epic_turf") }
+            val userExpenses = savedExpenses.filterKeys { it !in LEGACY_MOCK_IDS }
             expensesByEpicId.clear()
             expensesByEpicId.putAll(userExpenses.mapValues { it.value.toMutableList() })
         }
         if (savedTransactions != null) {
-            val userTxs = savedTransactions.filter { it.epicId != "epic_goa_trip" && it.epicId != "epic_turf" }
+            val userTxs = savedTransactions.filter { it.epicId !in LEGACY_MOCK_IDS }
             allTransactions.clear()
             allTransactions.addAll(userTxs)
         }
         if (savedActivities != null) {
-            val userActs = savedActivities.filter { it.epicId != "epic_goa_trip" && it.epicId != "epic_mumbai" && it.epicId != "epic_turf" }
+            val userActs = savedActivities.filter { it.epicId !in LEGACY_MOCK_IDS }
             allActivities.clear()
             allActivities.addAll(userActs)
         }
 
         recalculateGlobalSummary()
+        _epicsFlow.value = allEpics.toList()
     }
 
     fun logActivity(
@@ -232,5 +265,6 @@ object MockDataProvider {
             profileCompleted = false
         )
         LocalDatabase.clearAllData()
+        _epicsFlow.value = emptyList()
     }
 }

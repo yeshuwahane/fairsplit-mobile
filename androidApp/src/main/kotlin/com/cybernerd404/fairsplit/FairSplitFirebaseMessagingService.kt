@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.cybernerd404.fairsplit.domain.notification.AndroidFcmSyncHelper
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
@@ -15,11 +16,8 @@ class FairSplitFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        // [DEVELOPMENT ONLY] - Log token to console for inspection and testing
-        Log.d("FAIRSPLIT_FCM", "==================================================")
-        Log.d("FAIRSPLIT_FCM", "🔥 [DEVELOPMENT ONLY] NEW FCM TOKEN: $token")
-        Log.d("FAIRSPLIT_FCM", "==================================================")
-        println("🔥 [DEVELOPMENT ONLY] NEW FCM TOKEN: $token")
+        Log.d("FAIRSPLIT_FCM", "New FCM token received; syncing with backend if logged in")
+        AndroidFcmSyncHelper.uploadTokenIfAuthenticated(token)
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {

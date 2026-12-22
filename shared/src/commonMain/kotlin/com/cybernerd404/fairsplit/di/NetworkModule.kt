@@ -1,18 +1,22 @@
 package com.cybernerd404.fairsplit.di
 
+import com.cybernerd404.fairsplit.data.local.SessionManager
 import com.cybernerd404.fairsplit.data.local.SettingsTokenStorage
 import com.cybernerd404.fairsplit.data.local.TokenStorage
+import com.cybernerd404.fairsplit.data.local.UnauthorizedException
 import com.cybernerd404.fairsplit.data.remote.ApiConfig
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteHealthDataSource
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteHealthDataSourceImpl
 import io.github.aakira.napier.Napier
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpResponseValidator
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.logging.LogLevel
 import io.ktor.client.plugins.logging.Logger
 import io.ktor.client.plugins.logging.Logging
+import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import org.koin.dsl.module
@@ -21,6 +25,7 @@ val networkModule = module {
     single<TokenStorage> { SettingsTokenStorage() }
 
     single {
+        val tokenStorage = get<TokenStorage>()
         HttpClient {
             defaultRequest {
                 url(ApiConfig.baseUrl)
@@ -42,8 +47,22 @@ val networkModule = module {
                 level = LogLevel.ALL
             }
             install(HttpTimeout) {
-                socketTimeoutMillis = 15_000
-                requestTimeoutMillis = 30_000
+                // Accommodate Render free-tier cold-start wakeup (~30-50s) without premature failures
+                connectTimeoutMillis = 60_000L
+                socketTimeoutMillis = 60_000L
+                requestTimeoutMillis = 60_000L
+            }
+            HttpResponseValidator {
+                validateResponse { response ->
+                    if (response.status == HttpStatusCode.Unauthorized) {
+                        val path = response.call.request.url.encodedPath
+                        val isAuthEndpoint = path.contains("/auth/phone") || path.contains("/auth/google")
+                        if (!isAuthEndpoint) {
+                            SessionManager.handleUnauthorized(tokenStorage)
+                        }
+                        throw UnauthorizedException("Unauthorized (401) from $path")
+                    }
+                }
             }
             install(io.ktor.client.plugins.websocket.WebSockets) {
                 pingIntervalMillis = 15_000L

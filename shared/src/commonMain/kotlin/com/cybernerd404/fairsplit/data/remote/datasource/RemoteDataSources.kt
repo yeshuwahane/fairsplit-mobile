@@ -38,6 +38,7 @@ interface RemoteActivityDataSource {
 interface RemoteUserDataSource {
     suspend fun getUserProfile(): UserProfileDto
     suspend fun updateProfile(profile: UserProfileDto): UserProfileDto
+    suspend fun registerFcmToken(fcmToken: String, platform: String = "android"): Boolean
     suspend fun getUserPreferences(): UserPreferencesDto
     suspend fun updatePreferences(preferences: UserPreferencesDto): UserPreferencesDto
 }

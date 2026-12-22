@@ -14,7 +14,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,31 +44,40 @@ actual fun PlatformImageView(
     modifier: Modifier,
     contentScale: ContentScale
 ) {
-    if (imageUri.startsWith("http://") || imageUri.startsWith("https://")) {
-        AsyncImage(
-            model = imageUri,
-            contentDescription = "Attached receipt preview",
-            modifier = modifier,
-            contentScale = contentScale
-        )
-        return
+    val cleanUri = imageUri.trim()
+    if (cleanUri.startsWith("http://", ignoreCase = true) || cleanUri.startsWith("https://", ignoreCase = true)) {
+        var loadFailed by remember(cleanUri) { mutableStateOf(false) }
+        if (!loadFailed) {
+            AsyncImage(
+                model = cleanUri,
+                contentDescription = "Attached receipt preview",
+                modifier = modifier,
+                contentScale = contentScale,
+                onError = { loadFailed = true }
+            )
+            return
+        }
     }
 
     val context = LocalContext.current
-    val bitmapState = produceState<ImageBitmap?>(initialValue = null, key1 = imageUri) {
+    val bitmapState = produceState<ImageBitmap?>(initialValue = null, key1 = cleanUri) {
+        if (cleanUri.isBlank() || cleanUri.startsWith("http://", ignoreCase = true) || cleanUri.startsWith("https://", ignoreCase = true)) {
+            value = null
+            return@produceState
+        }
         withContext(Dispatchers.IO) {
             value = try {
-                val cleanPath = imageUri.removePrefix("file://").removePrefix("file:")
+                val cleanPath = cleanUri.removePrefix("file://").removePrefix("file:")
                 val file = File(cleanPath)
                 if (file.exists() && file.isFile && file.length() > 0) {
                     decodeHighQualityOrientedBitmap(file.absolutePath)?.asImageBitmap()
-                } else if (imageUri.startsWith("content://")) {
-                    val uri = android.net.Uri.parse(imageUri)
+                } else if (cleanUri.startsWith("content://")) {
+                    val uri = android.net.Uri.parse(cleanUri)
                     context.contentResolver.openInputStream(uri)?.use { stream ->
                         BitmapFactory.decodeStream(stream)?.asImageBitmap()
                     }
                 } else {
-                    val cacheFile = File(context.cacheDir, imageUri)
+                    val cacheFile = File(context.cacheDir, cleanUri)
                     if (cacheFile.exists() && cacheFile.isFile && cacheFile.length() > 0) {
                         decodeHighQualityOrientedBitmap(cacheFile.absolutePath)?.asImageBitmap()
                     } else {

@@ -1,36 +1,90 @@
 package com.cybernerd404.fairsplit.data.repository
 
+import com.cybernerd404.fairsplit.data.local.LocalDatabase
 import com.cybernerd404.fairsplit.data.local.MockDataProvider
+import com.cybernerd404.fairsplit.data.local.OutboxAction
+import com.cybernerd404.fairsplit.data.local.SyncOutboxItem
+import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
+import com.cybernerd404.fairsplit.data.remote.dto.toDto
+import com.cybernerd404.fairsplit.data.sync.OutboxSyncManager
 import com.cybernerd404.fairsplit.data.utils.DataResource
+import com.cybernerd404.fairsplit.data.utils.currentTimeMillis
+import com.cybernerd404.fairsplit.data.utils.generateUuidV4
+import com.cybernerd404.fairsplit.data.utils.getCurrentTimestamp
+import com.cybernerd404.fairsplit.data.utils.isValidUuid
 import com.cybernerd404.fairsplit.data.utils.safeApiCall
 import com.cybernerd404.fairsplit.domain.engine.ExpenseCalculationEngine
 import com.cybernerd404.fairsplit.domain.model.*
 import com.cybernerd404.fairsplit.domain.repository.EpicRepository
-
-import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
-import com.cybernerd404.fairsplit.data.remote.dto.toDto
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class EpicRepositoryImpl(
-    private val syncDataSource: RemoteSyncDataSource? = null
+    private val syncDataSource: RemoteSyncDataSource? = null,
+    private val outboxSyncManager: OutboxSyncManager? = null
 ) : EpicRepository {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+        encodeDefaults = true
+    }
+
+    override fun observeEpics(status: EpicStatus?): Flow<List<Epic>> {
+        return MockDataProvider.epicsFlow.map { list ->
+            if (status != null) list.filter { it.status == status } else list
+        }
+    }
 
     override suspend fun getEpics(status: EpicStatus?): DataResource<List<Epic>> = safeApiCall {
         try {
+            // First flush any pending outbox items if network is available
+            outboxSyncManager?.flushOutbox()
+
             val remoteEpics = syncDataSource?.getEpics()
             if (remoteEpics != null) {
                 val rDomainList = remoteEpics.map { it.toDomain() }
-                MockDataProvider.allEpics.clear()
-                MockDataProvider.allEpics.addAll(rDomainList)
 
-                val validEpicIds = rDomainList.map { it.id }.toSet()
-                MockDataProvider.expensesByEpicId.keys.retainAll(validEpicIds)
+                // Non-destructive upsert:
+                // Preserve local epics that are pending creation or pending update
+                val pendingEpics = MockDataProvider.allEpics.filter {
+                    it.syncStatus != SyncStatus.SYNCED
+                }
+
+                val mergedMap = mutableMapOf<String, Epic>()
+                // Server items first
+                rDomainList.forEach { mergedMap[it.id] = it }
+                // Overlay local pending items (matching by ID or inviteCode to prevent duplicates)
+                pendingEpics.forEach { localPending ->
+                    val matchingServer = rDomainList.firstOrNull {
+                        it.id == localPending.id ||
+                            (localPending.inviteCode.isNotBlank() && it.inviteCode.equals(localPending.inviteCode, ignoreCase = true))
+                    }
+                    if (matchingServer != null) {
+                        mergedMap[matchingServer.id] = localPending.copy(id = matchingServer.id)
+                    } else {
+                        mergedMap[localPending.id] = localPending
+                    }
+                }
+
+                MockDataProvider.allEpics.clear()
+                MockDataProvider.allEpics.addAll(mergedMap.values)
 
                 rDomainList.forEach { rEpic ->
                     if (rEpic.recentExpenses.isNotEmpty()) {
                         val list = MockDataProvider.expensesByEpicId.getOrPut(rEpic.id) { mutableListOf() }
                         rEpic.recentExpenses.forEach { exp ->
                             val existingIdx = list.indexOfFirst { it.id == exp.id }
-                            if (existingIdx >= 0) list[existingIdx] = exp else list.add(0, exp)
+                            if (existingIdx >= 0) {
+                                if (list[existingIdx].syncStatus == SyncStatus.SYNCED) {
+                                    list[existingIdx] = exp
+                                }
+                            } else {
+                                list.add(0, exp)
+                            }
                         }
                     }
                     MockDataProvider.recalculateEpicById(rEpic.id)
@@ -39,7 +93,11 @@ class EpicRepositoryImpl(
                 MockDataProvider.recalculateGlobalSummary()
                 MockDataProvider.persistToLocalDatabase()
             }
-        } catch (_: Exception) {}
+        } catch (e: com.cybernerd404.fairsplit.data.local.UnauthorizedException) {
+            throw e
+        } catch (e: Exception) {
+            io.github.aakira.napier.Napier.d(tag = "FAIRSPLIT_SYNC", message = "getEpics remote sync skipped/failed: ${e.message}")
+        }
 
         if (status != null) {
             MockDataProvider.allEpics.filter { it.status == status }
@@ -49,15 +107,18 @@ class EpicRepositoryImpl(
     }
 
     override suspend fun getEpicById(id: String): DataResource<Epic> = safeApiCall {
+        val targetId = MockDataProvider.resolveEpicId(id)
         try {
-            val remote = syncDataSource?.getEpicById(id)
+            val remote = if (isValidUuid(targetId)) syncDataSource?.getEpicById(targetId) else null
             if (remote != null) {
                 val rEpic = remote.toDomain()
                 val idx = MockDataProvider.allEpics.indexOfFirst {
-                    it.id == id || (rEpic.inviteCode.isNotBlank() && it.inviteCode.equals(rEpic.inviteCode, ignoreCase = true))
+                    it.id == targetId || (rEpic.inviteCode.isNotBlank() && it.inviteCode.equals(rEpic.inviteCode, ignoreCase = true))
                 }
                 if (idx >= 0) {
-                    MockDataProvider.allEpics[idx] = rEpic
+                    if (MockDataProvider.allEpics[idx].syncStatus == SyncStatus.SYNCED) {
+                        MockDataProvider.allEpics[idx] = rEpic
+                    }
                 } else {
                     MockDataProvider.allEpics.add(0, rEpic)
                 }
@@ -65,17 +126,24 @@ class EpicRepositoryImpl(
                     val list = MockDataProvider.expensesByEpicId.getOrPut(rEpic.id) { mutableListOf() }
                     rEpic.recentExpenses.forEach { exp ->
                         val existingIdx = list.indexOfFirst { it.id == exp.id }
-                        if (existingIdx >= 0) list[existingIdx] = exp else list.add(0, exp)
+                        if (existingIdx >= 0) {
+                            if (list[existingIdx].syncStatus == SyncStatus.SYNCED) {
+                                list[existingIdx] = exp
+                            }
+                        } else {
+                            list.add(0, exp)
+                        }
                     }
                 }
                 MockDataProvider.recalculateEpicById(rEpic.id)
                 MockDataProvider.persistToLocalDatabase()
-                return@safeApiCall rEpic
+                return@safeApiCall MockDataProvider.allEpics.firstOrNull { it.id == rEpic.id } ?: rEpic
             }
         } catch (_: Exception) {}
 
-        MockDataProvider.recalculateEpicById(id)
-            ?: MockDataProvider.allEpics.firstOrNull { it.id == id }
+        val resolvedId = MockDataProvider.resolveEpicId(id)
+        MockDataProvider.recalculateEpicById(resolvedId)
+            ?: MockDataProvider.allEpics.firstOrNull { it.id == resolvedId }
             ?: throw Exception("Epic with id $id not found")
     }
 
@@ -83,7 +151,7 @@ class EpicRepositoryImpl(
         val colorPalette = MockDataProvider.avatarColors
         val cleanMemberNames = memberNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
-        val currentUserProfile = com.cybernerd404.fairsplit.data.local.LocalDatabase.getOrCreateUserProfile()
+        val currentUserProfile = LocalDatabase.getOrCreateUserProfile()
         val currentUserName = currentUserProfile.name.ifBlank { "You" }
         val currentUserId = currentUserProfile.id
 
@@ -105,7 +173,7 @@ class EpicRepositoryImpl(
             )
         }
 
-        val tempId = "epic_${name.lowercase().replace(" ", "_")}_${(1000..9999).random()}"
+        val tempId = generateUuidV4()
         val cleanCode = "FS-${name.filter { it.isLetter() }.take(4).uppercase().ifEmpty { "EPIC" }}-${(1000..9999).random()}"
         val draftEpic = Epic(
             id = tempId,
@@ -121,29 +189,38 @@ class EpicRepositoryImpl(
             recentExpenses = emptyList(),
             settlements = emptyList(),
             createdAt = "Just now",
-            inviteCode = cleanCode
+            inviteCode = cleanCode,
+            syncStatus = SyncStatus.PENDING_CREATE
         )
 
-        var authoritativeEpic = draftEpic
-        if (syncDataSource != null) {
-            val remoteDto = syncDataSource.saveEpic(draftEpic.toDto())
-            if (remoteDto.id.isNotBlank()) {
-                authoritativeEpic = remoteDto.toDomain()
-            }
-        }
-
-        MockDataProvider.expensesByEpicId[authoritativeEpic.id] = mutableListOf()
-        val existingIndex = MockDataProvider.allEpics.indexOfFirst { it.id == authoritativeEpic.id }
+        // 1. Write to local in-memory and disk database FIRST
+        MockDataProvider.expensesByEpicId[draftEpic.id] = mutableListOf()
+        val existingIndex = MockDataProvider.allEpics.indexOfFirst { it.id == draftEpic.id }
         if (existingIndex >= 0) {
-            MockDataProvider.allEpics[existingIndex] = authoritativeEpic
+            MockDataProvider.allEpics[existingIndex] = draftEpic
         } else {
-            MockDataProvider.allEpics.add(0, authoritativeEpic)
+            MockDataProvider.allEpics.add(0, draftEpic)
         }
         MockDataProvider.recalculateGlobalSummary()
         MockDataProvider.persistToLocalDatabase()
-        com.cybernerd404.fairsplit.data.local.LocalDatabase.addRecentPeers(authoritativeEpic.members)
+        LocalDatabase.addRecentPeers(draftEpic.members)
 
-        authoritativeEpic
+        // 2. Enqueue into persistent Outbox queue
+        val outboxItem = SyncOutboxItem(
+            id = "outbox_epic_${draftEpic.id}_${currentTimeMillis()}",
+            action = OutboxAction.CREATE_EPIC,
+            targetId = draftEpic.id,
+            epicId = draftEpic.id,
+            payloadJson = json.encodeToString(draftEpic.toDto()),
+            timestamp = currentTimeMillis()
+        )
+        LocalDatabase.enqueueOutboxItem(outboxItem)
+
+        // 3. Trigger asynchronous sync non-blockingly
+        outboxSyncManager?.triggerSync()
+
+        // 4. Return success immediately so the UI navigates to the group without delay
+        draftEpic
     }
 
     override suspend fun addMemberToEpic(epicId: String, memberName: String): DataResource<Epic> = safeApiCall {
@@ -305,33 +382,47 @@ class EpicRepositoryImpl(
     }
 
     override suspend fun deleteEpic(epicId: String): DataResource<Boolean> = safeApiCall {
-        try {
-            syncDataSource?.deleteEpic(epicId)
-        } catch (_: Exception) {}
         MockDataProvider.allEpics.removeAll { it.id == epicId }
         MockDataProvider.expensesByEpicId.remove(epicId)
         MockDataProvider.allActivities.removeAll { it.epicId == epicId }
         MockDataProvider.recalculateGlobalSummary()
         MockDataProvider.persistToLocalDatabase()
+
+        val outboxItem = SyncOutboxItem(
+            id = "outbox_del_epic_${epicId}_${currentTimeMillis()}",
+            action = OutboxAction.DELETE_EPIC,
+            targetId = epicId,
+            epicId = epicId,
+            payloadJson = epicId,
+            timestamp = currentTimeMillis()
+        )
+        LocalDatabase.enqueueOutboxItem(outboxItem)
+        outboxSyncManager?.triggerSync()
         true
     }
 
     override suspend fun updateEpic(epicId: String, name: String, description: String?): DataResource<Epic> = safeApiCall {
         val existing = MockDataProvider.allEpics.firstOrNull { it.id == epicId }
             ?: throw Exception("Epic not found")
-        val updated = existing.copy(name = name, description = description ?: existing.description)
-        try {
-            val remote = syncDataSource?.updateEpic(updated.toDto())?.toDomain()
-            if (remote != null) {
-                val idx = MockDataProvider.allEpics.indexOfFirst { it.id == epicId }
-                if (idx >= 0) MockDataProvider.allEpics[idx] = remote
-                MockDataProvider.persistToLocalDatabase()
-                return@safeApiCall remote
-            }
-        } catch (_: Exception) {}
+        val updated = existing.copy(
+            name = name,
+            description = description ?: existing.description,
+            syncStatus = if (existing.syncStatus == SyncStatus.PENDING_CREATE) SyncStatus.PENDING_CREATE else SyncStatus.PENDING_UPDATE
+        )
         val idx = MockDataProvider.allEpics.indexOfFirst { it.id == epicId }
         if (idx >= 0) MockDataProvider.allEpics[idx] = updated
         MockDataProvider.persistToLocalDatabase()
+
+        val outboxItem = SyncOutboxItem(
+            id = "outbox_upd_epic_${epicId}_${currentTimeMillis()}",
+            action = OutboxAction.UPDATE_EPIC,
+            targetId = epicId,
+            epicId = epicId,
+            payloadJson = json.encodeToString(updated.toDto()),
+            timestamp = currentTimeMillis()
+        )
+        LocalDatabase.enqueueOutboxItem(outboxItem)
+        outboxSyncManager?.triggerSync()
         updated
     }
 

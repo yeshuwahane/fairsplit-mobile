@@ -35,6 +35,7 @@ import com.cybernerd404.fairsplit.domain.model.Epic
 import com.cybernerd404.fairsplit.domain.model.Expense
 import com.cybernerd404.fairsplit.presentation.components.*
 import com.cybernerd404.fairsplit.presentation.epics.create.CreateEpicScreen
+import com.cybernerd404.fairsplit.presentation.expense.add.AddExpenseInitialAction
 import com.cybernerd404.fairsplit.presentation.expense.add.AddExpenseScreen
 import com.cybernerd404.fairsplit.presentation.expense.detail.ExpenseDetailScreen
 import com.cybernerd404.fairsplit.presentation.transactions.detail.TransactionDetailScreen
@@ -83,17 +84,32 @@ data class EpicDetailScreen(val epicId: String) : Screen {
                     modifier = Modifier.fillMaxSize(),
                     containerColor = Color.Transparent,
                     floatingActionButton = {
-                        FloatingActionButton(
-                            onClick = { navigator.push(AddExpenseScreen(initialEpicId = epicId)) },
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            shape = CircleShape
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Add Expense"
-                            )
-                        }
+                        ExpenseSpeedDialFab(
+                            onScanReceiptClick = {
+                                navigator.push(
+                                    AddExpenseScreen(
+                                        initialEpicId = epicId,
+                                        initialAction = AddExpenseInitialAction.SCAN_RECEIPT
+                                    )
+                                )
+                            },
+                            onVoiceSplitClick = {
+                                navigator.push(
+                                    AddExpenseScreen(
+                                        initialEpicId = epicId,
+                                        initialAction = AddExpenseInitialAction.VOICE_INPUT
+                                    )
+                                )
+                            },
+                            onNormalExpenseClick = {
+                                navigator.push(
+                                    AddExpenseScreen(
+                                        initialEpicId = epicId,
+                                        initialAction = AddExpenseInitialAction.NONE
+                                    )
+                                )
+                            }
+                        )
                     }
                 ) { paddingValues ->
                 when {

@@ -50,8 +50,10 @@ kotlin {
             implementation(libs.firebase.messaging)
             implementation(libs.play.services.auth)
             implementation(libs.firebase.auth)
-            // CameraX + ML Kit for QR scanning
+            // CameraX + ML Kit for QR scanning & OCR
             implementation(libs.mlkit.barcode.scanning)
+            implementation(libs.play.services.mlkit.text.recognition)
+            implementation(libs.mediapipe.tasks.genai)
             implementation(libs.camerax.core)
             implementation(libs.camerax.camera2)
             implementation(libs.camerax.lifecycle)
@@ -104,6 +106,7 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }

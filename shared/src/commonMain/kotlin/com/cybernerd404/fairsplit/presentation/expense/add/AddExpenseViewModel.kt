@@ -16,10 +16,29 @@ class AddExpenseViewModel(
     private val getEpicDetailUseCase: GetEpicDetailUseCase,
     private val getExpenseDetailUseCase: GetExpenseDetailUseCase,
     private val addExpenseUseCase: AddExpenseUseCase,
-    private val editExpenseUseCase: EditExpenseUseCase
+    private val editExpenseUseCase: EditExpenseUseCase,
+    private val parseExpenseWithAiUseCase: ParseExpenseWithAiUseCase,
+    private val localExpenseLlmEngine: com.cybernerd404.fairsplit.domain.ai.LocalExpenseLlmEngine? = null
 ) : ScreenModel {
 
     val isEditMode = existingExpenseId != null
+
+    val localModelState = localExpenseLlmEngine?.modelState
+
+    fun downloadOfflineAiModel() {
+        screenModelScope.launch {
+            localExpenseLlmEngine?.downloadModel()
+        }
+    }
+
+    fun deleteOfflineAiModel() {
+        screenModelScope.launch {
+            localExpenseLlmEngine?.deleteModel()
+        }
+    }
+
+    private val _aiParseState = MutableStateFlow<DataResource<AiExpenseParseResult>>(DataResource.initial())
+    val aiParseState = _aiParseState.asStateFlow()
 
     private val _epics = MutableStateFlow<List<Epic>>(emptyList())
     val epics = _epics.asStateFlow()
@@ -174,6 +193,88 @@ class AddExpenseViewModel(
 
     fun onNoteChanged(newNote: String) {
         _note.value = newNote
+    }
+
+    fun resetAiState() {
+        _aiParseState.value = DataResource.initial()
+    }
+
+    fun parseExpenseWithAi(
+        rawText: String? = null,
+        sourceType: String = "RECEIPT",
+        promptText: String? = null,
+        imageBase64: String? = null,
+        mimeType: String? = null,
+        onSuccess: ((com.cybernerd404.fairsplit.domain.model.AiExpenseParseResult) -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
+        val epic = _selectedEpic.value
+        val memberNames = epic?.members?.map { it.name } ?: emptyList()
+
+        screenModelScope.launch {
+            _aiParseState.value = DataResource.loading()
+            val result = parseExpenseWithAiUseCase(
+                rawText = rawText,
+                sourceType = sourceType,
+                promptText = promptText,
+                imageBase64 = imageBase64,
+                mimeType = mimeType,
+                memberNames = memberNames
+            )
+            _aiParseState.value = result
+
+            if (result.isSuccess() && result.data != null) {
+                val data = result.data!!
+                if (data.description.isNotBlank()) {
+                    _expenseName.value = data.description
+                }
+                if (data.totalAmountPaise > 0L) {
+                    val whole = data.totalAmountPaise / 100L
+                    val paise = data.totalAmountPaise % 100L
+                    _amountText.value = if (paise == 0L) {
+                        whole.toString()
+                    } else {
+                        val frac = paise.toString().padStart(2, '0').trimEnd('0')
+                        "$whole.$frac"
+                    }
+                } else if (data.totalAmount > 0.0) {
+                    _amountText.value = if (data.totalAmount % 1.0 == 0.0) {
+                        data.totalAmount.toLong().toString()
+                    } else {
+                        data.totalAmount.toString()
+                    }
+                }
+                if (!data.paidByName.isNullOrBlank() && epic != null) {
+                    val matchingPayer = epic.members.firstOrNull {
+                        it.name.equals(data.paidByName, ignoreCase = true) ||
+                        it.name.contains(data.paidByName, ignoreCase = true) ||
+                        data.paidByName.contains(it.name, ignoreCase = true)
+                    }
+                    if (matchingPayer != null) {
+                        _selectedPayer.value = matchingPayer
+                    }
+                }
+                if (data.splits.isNotEmpty() && epic != null) {
+                    val matchedIds = mutableSetOf<String>()
+                    data.splits.forEach { split ->
+                        val matchingMember = epic.members.firstOrNull {
+                            it.name.equals(split.memberName, ignoreCase = true) ||
+                            it.name.contains(split.memberName, ignoreCase = true) ||
+                            split.memberName.contains(it.name, ignoreCase = true)
+                        }
+                        if (matchingMember != null) {
+                            matchedIds.add(matchingMember.id)
+                        }
+                    }
+                    if (matchedIds.isNotEmpty()) {
+                        _selectedParticipantIds.value = matchedIds
+                    }
+                }
+                onSuccess?.invoke(data)
+            } else if (result.isError()) {
+                onError?.invoke(result.error?.message ?: "AI Parsing failed")
+            }
+        }
     }
 
     fun getPerPersonAmount(): Double {

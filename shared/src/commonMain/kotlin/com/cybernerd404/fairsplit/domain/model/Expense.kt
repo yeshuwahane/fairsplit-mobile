@@ -25,7 +25,8 @@ data class Expense(
     val yourShare: Double = 0.0,
     val yourBalanceImpact: Double = 0.0, // positive = you paid, others owe you; negative = you owe
     val createdBy: Member = paidBy,
-    val createdAtTime: String = "Just now"
+    val createdAtTime: String = "Just now",
+    val syncStatus: SyncStatus = SyncStatus.SYNCED
 ) {
     val isSettlement: Boolean
         get() = title.startsWith("Settlement:", ignoreCase = true) ||

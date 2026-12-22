@@ -1,6 +1,8 @@
 package com.cybernerd404.fairsplit.data.remote.datasource
 
+import com.cybernerd404.fairsplit.data.local.SessionManager
 import com.cybernerd404.fairsplit.data.local.TokenStorage
+import com.cybernerd404.fairsplit.data.local.UnauthorizedException
 import com.cybernerd404.fairsplit.data.remote.dto.ApiResponse
 import com.cybernerd404.fairsplit.data.remote.dto.BackendUserDto
 import com.cybernerd404.fairsplit.data.remote.dto.UpdateProfileRequestDto
@@ -11,11 +13,22 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import kotlinx.serialization.Serializable
+
+@Serializable
+private data class RegisterFcmTokenPayload(
+    val fcmToken: String,
+    val token: String,
+    val platform: String = "android"
+)
 
 class RemoteUserDataSourceImpl(
     private val client: HttpClient,
@@ -30,6 +43,13 @@ class RemoteUserDataSourceImpl(
             if (!token.isNullOrBlank()) {
                 header(HttpHeaders.Authorization, "Bearer $token")
             }
+        }
+        if (response.status == HttpStatusCode.Unauthorized) {
+            SessionManager.handleUnauthorized(tokenStorage)
+            throw UnauthorizedException("Session expired (401 Unauthorized)")
+        }
+        if (!response.status.isSuccess()) {
+            throw Exception("Failed to fetch user profile (${response.status.value} ${response.status.description})")
         }
         val body = response.body<ApiResponse<BackendUserDto>>()
         if (body.success && body.data != null) {
@@ -70,6 +90,13 @@ class RemoteUserDataSourceImpl(
                 )
             )
         }
+        if (response.status == HttpStatusCode.Unauthorized) {
+            SessionManager.handleUnauthorized(tokenStorage)
+            throw UnauthorizedException("Session expired (401 Unauthorized)")
+        }
+        if (!response.status.isSuccess()) {
+            throw Exception("Failed to update user profile (${response.status.value} ${response.status.description})")
+        }
         val body = response.body<ApiResponse<BackendUserDto>>()
         if (body.success && body.data != null) {
             val data = body.data
@@ -92,6 +119,34 @@ class RemoteUserDataSourceImpl(
             Napier.w(tag = "FAIRSPLIT_HTTP", message = "Backend profile update error: $errorMsg")
             throw Exception(errorMsg)
         }
+    }
+
+    override suspend fun registerFcmToken(fcmToken: String, platform: String): Boolean {
+        val token = tokenStorage.getAccessToken() ?: return false
+        val cleanFcm = fcmToken.trim()
+        if (cleanFcm.isBlank()) return false
+
+        val response = client.post("/api/v1/users/fcm-token") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $token")
+            setBody(
+                RegisterFcmTokenPayload(
+                    fcmToken = cleanFcm,
+                    token = cleanFcm,
+                    platform = platform
+                )
+            )
+        }
+        if (response.status == HttpStatusCode.Unauthorized) {
+            SessionManager.handleUnauthorized(tokenStorage)
+            throw UnauthorizedException("Session expired (401 Unauthorized)")
+        }
+        if (!response.status.isSuccess()) {
+            Napier.w(tag = "FAIRSPLIT_FCM", message = "FCM token registration failed (${response.status.value})")
+            return false
+        }
+        Napier.i(tag = "FAIRSPLIT_FCM", message = "FCM token uploaded to /api/v1/users/fcm-token")
+        return true
     }
 
     override suspend fun getUserPreferences(): UserPreferencesDto {

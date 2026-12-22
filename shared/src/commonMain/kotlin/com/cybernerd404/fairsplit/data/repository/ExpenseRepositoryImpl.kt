@@ -1,33 +1,66 @@
 package com.cybernerd404.fairsplit.data.repository
 
+import com.cybernerd404.fairsplit.data.local.LocalDatabase
 import com.cybernerd404.fairsplit.data.local.MockDataProvider
+import com.cybernerd404.fairsplit.data.local.OutboxAction
+import com.cybernerd404.fairsplit.data.local.SyncOutboxItem
+import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
+import com.cybernerd404.fairsplit.data.remote.dto.toDto
+import com.cybernerd404.fairsplit.data.sync.OutboxSyncManager
 import com.cybernerd404.fairsplit.data.utils.DataResource
+import com.cybernerd404.fairsplit.data.utils.currentTimeMillis
+import com.cybernerd404.fairsplit.data.utils.generateUuidV4
 import com.cybernerd404.fairsplit.data.utils.getCurrentFormattedDate
 import com.cybernerd404.fairsplit.data.utils.getCurrentFormattedTime
+import com.cybernerd404.fairsplit.data.utils.getCurrentTimestamp
+import com.cybernerd404.fairsplit.data.utils.isValidUuid
 import com.cybernerd404.fairsplit.data.utils.safeApiCall
 import com.cybernerd404.fairsplit.domain.engine.ExpenseCalculationEngine
 import com.cybernerd404.fairsplit.domain.model.*
 import com.cybernerd404.fairsplit.domain.repository.ExpenseRepository
-
-import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
-import com.cybernerd404.fairsplit.data.remote.dto.toDto
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class ExpenseRepositoryImpl(
-    private val syncDataSource: RemoteSyncDataSource? = null
+    private val syncDataSource: RemoteSyncDataSource? = null,
+    private val outboxSyncManager: OutboxSyncManager? = null
 ) : ExpenseRepository {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+        encodeDefaults = true
+    }
 
     override suspend fun getExpensesForEpic(epicId: String): DataResource<List<Expense>> = safeApiCall {
         try {
-            val remoteList = syncDataSource?.getExpenses(epicId)
+            // First flush pending outbox items if network is available
+            outboxSyncManager?.flushOutbox()
+
+            val resolvedId = MockDataProvider.resolveEpicId(epicId)
+            val remoteList = if (isValidUuid(resolvedId)) syncDataSource?.getExpenses(resolvedId) else null
             if (remoteList != null) {
-                val domainList = remoteList.map { it.toDomain() }.toMutableList()
-                MockDataProvider.expensesByEpicId[epicId] = domainList
-                MockDataProvider.recalculateEpicById(epicId)
+                val serverList = remoteList.map { it.toDomain() }
+
+                // Non-destructive upsert: Preserve local expenses that are pending sync
+                val localList = MockDataProvider.expensesByEpicId[resolvedId] ?: emptyList()
+                val pendingList = localList.filter { it.syncStatus != SyncStatus.SYNCED }
+
+                val mergedMap = mutableMapOf<String, Expense>()
+                serverList.forEach { mergedMap[it.id] = it }
+                pendingList.forEach { mergedMap[it.id] = it }
+
+                MockDataProvider.expensesByEpicId[resolvedId] = mergedMap.values.toMutableList()
+                MockDataProvider.recalculateEpicById(resolvedId)
                 MockDataProvider.persistToLocalDatabase()
             }
+        } catch (e: com.cybernerd404.fairsplit.data.local.UnauthorizedException) {
+            throw e
         } catch (_: Exception) {}
 
-        MockDataProvider.expensesByEpicId[epicId] ?: emptyList()
+        val finalId = MockDataProvider.resolveEpicId(epicId)
+        MockDataProvider.expensesByEpicId[finalId] ?: emptyList()
     }
 
     override suspend fun getRecentExpenses(limit: Int): DataResource<List<Expense>> = safeApiCall {
@@ -49,7 +82,8 @@ class ExpenseRepositoryImpl(
         note: String?,
         receiptUrl: String?
     ): DataResource<Expense> = safeApiCall {
-        val epic = MockDataProvider.allEpics.firstOrNull { it.id == epicId }
+        val resolvedEpicId = MockDataProvider.resolveEpicId(epicId)
+        val epic = MockDataProvider.allEpics.firstOrNull { it.id == resolvedEpicId }
             ?: throw Exception("Epic with id $epicId not found")
 
         val payer = epic.members.firstOrNull { it.id == payerId }
@@ -64,10 +98,10 @@ class ExpenseRepositoryImpl(
         val currentUserMember = epic.members.firstOrNull { it.isCurrentUser }
             ?: Member(id = MockDataProvider.currentUserProfile.id, name = MockDataProvider.currentUserProfile.name, isCurrentUser = true)
 
-        val newExpenseId = "exp_${title.lowercase().replace(" ", "_")}_${(1000..9999).random()}"
+        val newExpenseId = generateUuidV4()
         val newExpense = Expense(
             id = newExpenseId,
-            epicId = epicId,
+            epicId = resolvedEpicId,
             epicName = epic.name,
             title = title,
             amount = amount,
@@ -81,17 +115,19 @@ class ExpenseRepositoryImpl(
             yourShare = yourShare,
             yourBalanceImpact = yourImpact,
             createdBy = currentUserMember,
-            createdAtTime = getCurrentFormattedTime()
+            createdAtTime = getCurrentFormattedTime(),
+            syncStatus = SyncStatus.PENDING_CREATE
         )
 
-        val list = MockDataProvider.expensesByEpicId.getOrPut(epicId) { mutableListOf() }
+        // 1. Write to local in-memory and disk database FIRST
+        val list = MockDataProvider.expensesByEpicId.getOrPut(resolvedEpicId) { mutableListOf() }
         list.add(0, newExpense)
 
         // Automatically recalculate Epic totals, member balances, and settlements
-        MockDataProvider.recalculateEpicById(epicId)
+        MockDataProvider.recalculateEpicById(resolvedEpicId)
 
         val actEntry = MockDataProvider.logActivity(
-            epicId = epicId,
+            epicId = resolvedEpicId,
             epicName = epic.name,
             type = ActivityType.EXPENSE_ADDED,
             title = "Expense Added",
@@ -102,11 +138,33 @@ class ExpenseRepositoryImpl(
             expenseId = newExpenseId
         )
 
-        try {
-            syncDataSource?.addExpense(newExpense.toDto())
-            syncDataSource?.addActivity(actEntry.toDto())
-        } catch (_: Exception) {}
+        MockDataProvider.persistToLocalDatabase()
 
+        // 2. Enqueue into persistent outbox queue
+        val expenseOutboxItem = SyncOutboxItem(
+            id = "outbox_exp_${newExpense.id}_${currentTimeMillis()}",
+            action = OutboxAction.CREATE_EXPENSE,
+            targetId = newExpense.id,
+            epicId = resolvedEpicId,
+            payloadJson = json.encodeToString(newExpense.toDto()),
+            timestamp = currentTimeMillis()
+        )
+        LocalDatabase.enqueueOutboxItem(expenseOutboxItem)
+
+        val actOutboxItem = SyncOutboxItem(
+            id = "outbox_act_${actEntry.id}_${currentTimeMillis()}",
+            action = OutboxAction.ADD_ACTIVITY,
+            targetId = actEntry.id,
+            epicId = resolvedEpicId,
+            payloadJson = json.encodeToString(actEntry.toDto()),
+            timestamp = currentTimeMillis() + 1
+        )
+        LocalDatabase.enqueueOutboxItem(actOutboxItem)
+
+        // 3. Trigger asynchronous background sync
+        outboxSyncManager?.triggerSync()
+
+        // 4. Return immediately so the UI is responsive offline!
         newExpense
     }
 
@@ -161,7 +219,8 @@ class ExpenseRepositoryImpl(
             receiptUrl = receiptUrl ?: oldExpense.receiptUrl,
             shares = calculatedShares,
             yourShare = yourShare,
-            yourBalanceImpact = yourImpact
+            yourBalanceImpact = yourImpact,
+            syncStatus = if (oldExpense.syncStatus == SyncStatus.PENDING_CREATE) SyncStatus.PENDING_CREATE else SyncStatus.PENDING_UPDATE
         )
 
         MockDataProvider.expensesByEpicId[targetEpicId]!![targetIndex] = updatedExpense
@@ -185,10 +244,30 @@ class ExpenseRepositoryImpl(
             expenseId = expenseId
         )
 
-        try {
-            syncDataSource?.addExpense(updatedExpense.toDto())
-            syncDataSource?.addActivity(actEntry.toDto())
-        } catch (_: Exception) {}
+        MockDataProvider.persistToLocalDatabase()
+
+        // Enqueue into persistent outbox
+        val expenseOutboxItem = SyncOutboxItem(
+            id = "outbox_exp_upd_${updatedExpense.id}_${currentTimeMillis()}",
+            action = OutboxAction.UPDATE_EXPENSE,
+            targetId = updatedExpense.id,
+            epicId = targetEpicId,
+            payloadJson = json.encodeToString(updatedExpense.toDto()),
+            timestamp = currentTimeMillis()
+        )
+        LocalDatabase.enqueueOutboxItem(expenseOutboxItem)
+
+        val actOutboxItem = SyncOutboxItem(
+            id = "outbox_act_${actEntry.id}_${currentTimeMillis()}",
+            action = OutboxAction.ADD_ACTIVITY,
+            targetId = actEntry.id,
+            epicId = targetEpicId,
+            payloadJson = json.encodeToString(actEntry.toDto()),
+            timestamp = currentTimeMillis() + 1
+        )
+        LocalDatabase.enqueueOutboxItem(actOutboxItem)
+
+        outboxSyncManager?.triggerSync()
 
         updatedExpense
     }
@@ -224,11 +303,29 @@ class ExpenseRepositoryImpl(
             )
 
             MockDataProvider.recalculateEpicById(targetEpicId)
+            MockDataProvider.persistToLocalDatabase()
 
-            try {
-                syncDataSource?.deleteExpense(targetEpicId, expenseId)
-                syncDataSource?.addActivity(actEntry.toDto())
-            } catch (_: Exception) {}
+            val delOutboxItem = SyncOutboxItem(
+                id = "outbox_del_exp_${expenseId}_${currentTimeMillis()}",
+                action = OutboxAction.DELETE_EXPENSE,
+                targetId = expenseId,
+                epicId = targetEpicId,
+                payloadJson = expenseId,
+                timestamp = currentTimeMillis()
+            )
+            LocalDatabase.enqueueOutboxItem(delOutboxItem)
+
+            val actOutboxItem = SyncOutboxItem(
+                id = "outbox_act_${actEntry.id}_${currentTimeMillis()}",
+                action = OutboxAction.ADD_ACTIVITY,
+                targetId = actEntry.id,
+                epicId = targetEpicId,
+                payloadJson = json.encodeToString(actEntry.toDto()),
+                timestamp = currentTimeMillis() + 1
+            )
+            LocalDatabase.enqueueOutboxItem(actOutboxItem)
+
+            outboxSyncManager?.triggerSync()
         }
 
         true
@@ -242,7 +339,8 @@ class ExpenseRepositoryImpl(
         note: String?,
         receiptUrl: String?
     ): DataResource<Transaction> = safeApiCall {
-        val epic = MockDataProvider.allEpics.firstOrNull { it.id == epicId }
+        val resolvedEpicId = MockDataProvider.resolveEpicId(epicId)
+        val epic = MockDataProvider.allEpics.firstOrNull { it.id == resolvedEpicId }
             ?: throw Exception("Epic with id $epicId not found")
 
         val payer = epic.members.firstOrNull { it.id == payerId }
@@ -266,7 +364,7 @@ class ExpenseRepositoryImpl(
 
         val settlementExpense = Expense(
             id = settlementExpenseId,
-            epicId = epicId,
+            epicId = resolvedEpicId,
             epicName = epic.name,
             title = "Settlement: ${payer.name} → ${receiver.name}",
             amount = amount,
@@ -283,7 +381,7 @@ class ExpenseRepositoryImpl(
             createdAtTime = getCurrentFormattedTime()
         )
 
-        val list = MockDataProvider.expensesByEpicId.getOrPut(epicId) { mutableListOf() }
+        val list = MockDataProvider.expensesByEpicId.getOrPut(resolvedEpicId) { mutableListOf() }
         list.add(0, settlementExpense)
 
         // 2. Log a completed transaction in transaction history
@@ -303,16 +401,16 @@ class ExpenseRepositoryImpl(
             status = TransactionStatus.COMPLETED,
             fromMember = payer,
             toMember = receiver,
-            epicId = epicId
+            epicId = resolvedEpicId
         )
         MockDataProvider.allTransactions.add(0, transaction)
 
         // 3. Recalculate balances, settlements, and persist to LocalDatabase
-        val updatedEpic = MockDataProvider.recalculateEpicById(epicId)
+        val updatedEpic = MockDataProvider.recalculateEpicById(resolvedEpicId)
 
         // 4. Audit Trail Activity
         val actEntry = MockDataProvider.logActivity(
-            epicId = epicId,
+            epicId = resolvedEpicId,
             epicName = epic.name,
             type = ActivityType.SETTLEMENT_RECORDED,
             title = "Debt Settled",
@@ -323,10 +421,49 @@ class ExpenseRepositoryImpl(
             expenseId = null
         )
 
-        try {
-            syncDataSource?.addTransaction(transaction.toDto())
-        } catch (_: Exception) {}
+        val settlementOutboxItem = SyncOutboxItem(
+            id = "outbox_tx_${transaction.id}_${currentTimeMillis()}",
+            action = OutboxAction.CREATE_TRANSACTION,
+            targetId = transaction.id,
+            epicId = resolvedEpicId,
+            payloadJson = json.encodeToString(transaction.toDto()),
+            timestamp = currentTimeMillis()
+        )
+        LocalDatabase.enqueueOutboxItem(settlementOutboxItem)
+
+        val actOutboxItem = SyncOutboxItem(
+            id = "outbox_act_${actEntry.id}_${currentTimeMillis()}",
+            action = OutboxAction.ADD_ACTIVITY,
+            targetId = actEntry.id,
+            epicId = resolvedEpicId,
+            payloadJson = json.encodeToString(actEntry.toDto()),
+            timestamp = currentTimeMillis() + 1
+        )
+        LocalDatabase.enqueueOutboxItem(actOutboxItem)
+
+        outboxSyncManager?.triggerSync()
 
         transaction
+    }
+
+    override suspend fun parseExpenseWithAi(
+        rawText: String?,
+        sourceType: String,
+        promptText: String?,
+        imageBase64: String?,
+        mimeType: String?,
+        memberNames: List<String>
+    ): DataResource<AiExpenseParseResult> = safeApiCall {
+        val dataSource = syncDataSource ?: throw IllegalStateException("Network sync data source unavailable")
+        val req = com.cybernerd404.fairsplit.data.remote.dto.AiParseExpenseRequest(
+            rawText = rawText,
+            sourceType = sourceType,
+            promptText = promptText,
+            imageBase64 = imageBase64,
+            mimeType = mimeType,
+            memberNames = memberNames
+        )
+        val response = dataSource.parseExpenseWithAi(req)
+        response.toDomain()
     }
 }

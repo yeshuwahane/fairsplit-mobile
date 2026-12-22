@@ -1,7 +1,10 @@
 package com.cybernerd404.fairsplit.data.remote.realtime
 
+import com.cybernerd404.fairsplit.data.local.MockDataProvider
 import com.cybernerd404.fairsplit.data.local.TokenStorage
 import com.cybernerd404.fairsplit.data.remote.ApiConfig
+import com.cybernerd404.fairsplit.data.utils.currentTimeMillis
+import com.cybernerd404.fairsplit.data.utils.isValidUuid
 import io.github.aakira.napier.Napier
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
@@ -61,19 +64,27 @@ class RealtimeDataSourceImpl(
     override fun connectToEpic(epicId: String) {
         disconnect()
 
+        val resolvedEpicId = MockDataProvider.resolveEpicId(epicId)
+        if (!isValidUuid(resolvedEpicId)) {
+            Napier.d(tag = "FAIRSPLIT_WS", message = "Skipping WebSocket connect for non-UUID offline epicId=$epicId")
+            return
+        }
+
         connectionJob = scope.launch {
             var backoffMillis = 1000L
             val maxBackoffMillis = 30000L
 
             while (isActive) {
+                var connectedAt = 0L
+                var receivedServerFrame = false
                 try {
                     val token = tokenStorage.getAccessToken()
-                    val baseWsUrl = ApiConfig.epicWebSocketUrl(epicId)
+                    val baseWsUrl = ApiConfig.epicWebSocketUrl(resolvedEpicId)
                     val wsUrl = if (!token.isNullOrBlank()) {
                         if (baseWsUrl.contains("?")) "$baseWsUrl&token=$token" else "$baseWsUrl?token=$token"
                     } else baseWsUrl
 
-                    Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket CONNECTING: epicId=$epicId, url=$wsUrl, hasToken=${!token.isNullOrBlank()}")
+                    Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket CONNECTING: epicId=$resolvedEpicId, url=$wsUrl, hasToken=${!token.isNullOrBlank()}")
 
                     httpClient.webSocket(
                         urlString = wsUrl,
@@ -87,32 +98,45 @@ class RealtimeDataSourceImpl(
                             }
                         }
                     ) {
-                        Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket CONNECTED: epicId=$epicId")
-                        // Reset backoff upon successful connection
-                        backoffMillis = 1000L
+                        connectedAt = currentTimeMillis()
+                        Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket CONNECTED: epicId=$resolvedEpicId")
 
-                        // Emit CONNECTED event to trigger silent refresh
-                        _events.emit(RealtimeEventDto(type = RealtimeEventType.CONNECTED, epicId = epicId))
+                        // Delay CONNECTED emission slightly so immediate server rejections don't trigger REST storms
+                        val connectedEmitJob = launch {
+                            delay(300L)
+                            _events.emit(RealtimeEventDto(type = RealtimeEventType.CONNECTED, epicId = resolvedEpicId))
+                        }
 
-                        for (frame in incoming) {
-                            if (frame is Frame.Text) {
-                                val text = frame.readText()
-                                Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket EVENT RECEIVED: $text")
-                                try {
-                                    val event = json.decodeFromString<RealtimeEventDto>(text)
-                                    _events.emit(event)
-                                } catch (e: Exception) {
-                                    Napier.w(tag = "FAIRSPLIT_WS", message = "Failed to parse event frame: ${e.message}")
+                        try {
+                            for (frame in incoming) {
+                                if (frame is Frame.Text) {
+                                    receivedServerFrame = true
+                                    backoffMillis = 1000L
+                                    val text = frame.readText()
+                                    Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket EVENT RECEIVED: $text")
+                                    try {
+                                        val event = json.decodeFromString<RealtimeEventDto>(text)
+                                        _events.emit(event)
+                                    } catch (e: Exception) {
+                                        Napier.w(tag = "FAIRSPLIT_WS", message = "Failed to parse event frame: ${e.message}")
+                                    }
                                 }
                             }
+                        } finally {
+                            connectedEmitJob.cancel()
                         }
                     }
+
+                    // If connection stayed open for >5s, reset backoff; otherwise back off exponentially
+                    if (receivedServerFrame || (connectedAt > 0L && currentTimeMillis() - connectedAt >= 5000L)) {
+                        backoffMillis = 1000L
+                    }
                 } catch (e: CancellationException) {
-                    Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket DISCONNECTED: cancelled for epic $epicId")
+                    Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket DISCONNECTED: cancelled for epic $resolvedEpicId")
                     break
                 } catch (e: Exception) {
-                    Napier.e(tag = "FAIRSPLIT_WS", message = "WebSocket ERROR: epicId=$epicId, error=${e.message}", throwable = e)
-                    Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket DISCONNECTED: epicId=$epicId, reconnecting in ${backoffMillis}ms")
+                    Napier.e(tag = "FAIRSPLIT_WS", message = "WebSocket ERROR: epicId=$resolvedEpicId, error=${e.message}", throwable = e)
+                    Napier.d(tag = "FAIRSPLIT_WS", message = "WebSocket DISCONNECTED: epicId=$resolvedEpicId, reconnecting in ${backoffMillis}ms")
                 }
 
                 if (isActive) {

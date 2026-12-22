@@ -27,7 +27,9 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import com.cybernerd404.fairsplit.data.local.LocalDatabase
+import com.cybernerd404.fairsplit.data.local.TokenStorage
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteHealthDataSource
+import com.cybernerd404.fairsplit.data.sync.OutboxSyncManager
 import com.cybernerd404.fairsplit.presentation.auth.AuthScreen
 import com.cybernerd404.fairsplit.presentation.main.MainScreen
 import com.cybernerd404.fairsplit.presentation.onboarding.LandingOnboardingScreen
@@ -41,6 +43,8 @@ class SplashScreen : Screen {
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
         val healthDataSource = koinInject<RemoteHealthDataSource>()
+        val outboxSyncManager = koinInject<OutboxSyncManager>()
+        val tokenStorage = koinInject<TokenStorage>()
 
         // Animations
         val infiniteTransition = rememberInfiniteTransition()
@@ -85,6 +89,7 @@ class SplashScreen : Screen {
             startContentAnimation = true
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
                 healthDataSource.checkHealth()
+                outboxSyncManager.triggerSync()
             }
             delay(1800) // Smooth splash duration
 
@@ -93,7 +98,10 @@ class SplashScreen : Screen {
                 !LocalDatabase.isOnboardingCompleted() -> {
                     navigator.replaceAll(LandingOnboardingScreen())
                 }
-                !LocalDatabase.isLoggedIn() -> {
+                !LocalDatabase.isLoggedIn() || !tokenStorage.hasValidSession() -> {
+                    if (LocalDatabase.isLoggedIn() && !tokenStorage.hasValidSession()) {
+                        LocalDatabase.logout()
+                    }
                     navigator.replaceAll(AuthScreen())
                 }
                 profile == null || !profile.profileCompleted || profile.name.isBlank() || profile.name.startsWith("User ") -> {

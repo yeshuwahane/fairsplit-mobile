@@ -34,7 +34,7 @@ fun ReceiptViewerModal(
     currencySymbol: String = "₹",
     onDismiss: () -> Unit
 ) {
-    val hasPhoto = expense.receiptUrl != null
+    val hasPhoto = !expense.receiptUrl.isNullOrBlank()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -106,7 +106,7 @@ fun ReceiptViewerModal(
                             contentAlignment = Alignment.Center
                         ) {
                             ZoomableImageView(
-                                imageUri = expense.receiptUrl!!,
+                                imageUri = expense.receiptUrl.orEmpty(),
                                 modifier = Modifier.fillMaxSize(),
                                 contentDescription = "Attached Bill",
                                 enableFullScreenButton = true

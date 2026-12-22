@@ -34,6 +34,12 @@ class GetHomeOverviewUseCase(
         val epicsResult = epicsDeferred.await()
         val expensesResult = expensesDeferred.await()
 
+        val unauthorizedErr = listOfNotNull(userResult.error, epicsResult.error, expensesResult.error)
+            .firstOrNull { it is com.cybernerd404.fairsplit.data.local.UnauthorizedException }
+        if (unauthorizedErr != null) {
+            return@coroutineScope DataResource.error(unauthorizedErr)
+        }
+
         val rawUser = userResult.data ?: UserProfile(
             id = "usr_me",
             name = "You",

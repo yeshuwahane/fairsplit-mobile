@@ -5,6 +5,7 @@ import org.koin.dsl.module
 
 val useCaseModule = module {
     factory { GetHomeOverviewUseCase(get(), get(), get()) }
+    factory { ObserveEpicsUseCase(get()) }
     factory { GetEpicsUseCase(get()) }
     factory { GetEpicDetailUseCase(get()) }
     factory { CreateEpicUseCase(get()) }
@@ -20,6 +21,7 @@ val useCaseModule = module {
     factory { AddExpenseUseCase(get()) }
     factory { EditExpenseUseCase(get()) }
     factory { DeleteExpenseUseCase(get()) }
+    factory { ParseExpenseWithAiUseCase(get(), getOrNull()) }
     factory { RecordSettlementUseCase(get()) }
     factory { GetTransactionsUseCase(get()) }
     factory { GetTransactionByIdUseCase(get()) }
@@ -40,5 +42,6 @@ val useCaseModule = module {
     factory { LinkPhoneAccountUseCase(get()) }
     factory { UpdateProfileUseCase(get()) }
     factory { GetAuthSessionUseCase(get()) }
+    factory { RegisterFcmTokenUseCase(get()) }
     factory { LogoutUseCase(get()) }
 }

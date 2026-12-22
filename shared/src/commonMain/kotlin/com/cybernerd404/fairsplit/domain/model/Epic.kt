@@ -23,5 +23,6 @@ data class Epic(
     val recentExpenses: List<Expense> = emptyList(),
     val settlements: List<Settlement> = emptyList(),
     val createdAt: String = "Sep 2026",
-    val inviteCode: String = ""
+    val inviteCode: String = "",
+    val syncStatus: SyncStatus = SyncStatus.SYNCED
 )

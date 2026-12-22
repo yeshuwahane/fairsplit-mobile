@@ -28,6 +28,7 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.koin.getScreenModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import com.cybernerd404.fairsplit.domain.ai.LocalModelState
 import com.cybernerd404.fairsplit.domain.model.ExpenseCategory
 import com.cybernerd404.fairsplit.presentation.components.AppBackground
 import com.cybernerd404.fairsplit.presentation.components.AttachedImageCard
@@ -35,13 +36,23 @@ import com.cybernerd404.fairsplit.presentation.components.ImagePickerModal
 import com.cybernerd404.fairsplit.presentation.components.ImageSource
 import com.cybernerd404.fairsplit.presentation.components.PhotoPreviewModal
 import com.cybernerd404.fairsplit.presentation.components.rememberMediaPickerLauncher
+import com.cybernerd404.fairsplit.presentation.components.rememberReceiptTextExtractor
+import com.cybernerd404.fairsplit.presentation.components.rememberVoiceInputRecognizer
 import com.cybernerd404.fairsplit.presentation.components.SwipeBackContainer
 import com.cybernerd404.fairsplit.theme.FairSplitColors
+import kotlinx.coroutines.launch
 import org.koin.core.parameter.parametersOf
+
+enum class AddExpenseInitialAction {
+    NONE,
+    SCAN_RECEIPT,
+    VOICE_INPUT
+}
 
 data class AddExpenseScreen(
     val initialEpicId: String? = null,
-    val existingExpenseId: String? = null
+    val existingExpenseId: String? = null,
+    val initialAction: AddExpenseInitialAction = AddExpenseInitialAction.NONE
 ) : Screen {
 
     @Composable
@@ -58,21 +69,115 @@ data class AddExpenseScreen(
         val hasReceipt by viewModel.hasReceipt.collectAsState()
         val note by viewModel.note.collectAsState()
         val saveState by viewModel.saveState.collectAsState()
+        val aiParseState by viewModel.aiParseState.collectAsState()
+        val localModelState by (viewModel.localModelState?.collectAsState() ?: remember { mutableStateOf<LocalModelState>(LocalModelState.NotSupported) })
+        val voiceRecognizer = rememberVoiceInputRecognizer()
+        val receiptTextExtractor = rememberReceiptTextExtractor()
+        val coroutineScope = rememberCoroutineScope()
         val navigator = LocalNavigator.currentOrThrow
 
         var showEpicDropdown by remember { mutableStateOf(false) }
         var showPayerDropdown by remember { mutableStateOf(false) }
         var showImagePicker by remember { mutableStateOf(false) }
         var showPhotoPreview by remember { mutableStateOf(false) }
+        var aiBannerMessage by remember { mutableStateOf<String?>(null) }
+        var isAiScanningReceipt by remember { mutableStateOf(false) }
 
         val mediaLauncher = rememberMediaPickerLauncher(
             onImagePicked = { uri ->
                 viewModel.onReceiptSelected(uri)
             },
+            onImagePickedWithBase64 = { uri, base64 ->
+                viewModel.onReceiptSelected(uri)
+                if (isAiScanningReceipt) {
+                    isAiScanningReceipt = false
+                    aiBannerMessage = "Extracting text with on-device ML Kit..."
+                    coroutineScope.launch {
+                        val ocrText = receiptTextExtractor.extractText(uri)
+                        aiBannerMessage = if (ocrText.isNotBlank()) {
+                            "Parsing receipt details..."
+                        } else {
+                            "Scanning receipt with AI..."
+                        }
+                        viewModel.parseExpenseWithAi(
+                            rawText = ocrText.ifBlank { null },
+                            sourceType = "RECEIPT",
+                            imageBase64 = if (ocrText.isBlank()) base64 else null,
+                            mimeType = "image/jpeg",
+                            onSuccess = { res ->
+                                aiBannerMessage = if (res.isOfflineFallback) {
+                                    if (localModelState is LocalModelState.Ready) {
+                                        "⚡ On-Device AI: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
+                                    } else {
+                                        "⚡ Offline parsed: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
+                                    }
+                                } else {
+                                    "✨ Receipt parsed! \"${res.description}\" (₹${res.totalAmount.toInt()})"
+                                }
+                            },
+                            onError = { err ->
+                                aiBannerMessage = "AI parsing error: $err"
+                            }
+                        )
+                    }
+                }
+            },
             onPermissionDenied = {
-                // Ignore permission rejection
+                isAiScanningReceipt = false
             }
         )
+
+        val triggerReceiptScan: () -> Unit = {
+            isAiScanningReceipt = true
+            showImagePicker = true
+        }
+
+        val triggerVoiceSplit: () -> Unit = {
+            if (voiceRecognizer.isListening) {
+                voiceRecognizer.stopListening()
+            } else {
+                aiBannerMessage = "Listening... Speak your expense"
+                voiceRecognizer.startListening(
+                    onResult = { recognizedText ->
+                        aiBannerMessage = "Transcribed: \"$recognizedText\""
+                        viewModel.parseExpenseWithAi(
+                            rawText = recognizedText,
+                            sourceType = "VOICE",
+                            promptText = recognizedText,
+                            onSuccess = { res ->
+                                aiBannerMessage = if (res.isOfflineFallback) {
+                                    if (localModelState is LocalModelState.Ready) {
+                                        "⚡ On-Device AI: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
+                                    } else {
+                                        "⚡ Offline parsed: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
+                                    }
+                                } else {
+                                    "✨ Auto-filled: \"${res.description}\" (₹${res.totalAmount.toInt()})"
+                                }
+                            },
+                            onError = { err ->
+                                aiBannerMessage = "AI parsing error: $err"
+                            }
+                        )
+                    },
+                    onError = { err ->
+                        aiBannerMessage = err
+                    }
+                )
+            }
+        }
+
+        var hasHandledInitialAction by remember { mutableStateOf(false) }
+        LaunchedEffect(initialAction) {
+            if (!hasHandledInitialAction) {
+                hasHandledInitialAction = true
+                when (initialAction) {
+                    AddExpenseInitialAction.SCAN_RECEIPT -> triggerReceiptScan()
+                    AddExpenseInitialAction.VOICE_INPUT -> triggerVoiceSplit()
+                    AddExpenseInitialAction.NONE -> Unit
+                }
+            }
+        }
 
         if (showImagePicker) {
             ImagePickerModal(
@@ -208,6 +313,280 @@ data class AddExpenseScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                // AI Fast-Fill Bar (Receipt Scan & Voice Split)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Scan Receipt AI Button
+                    OutlinedButton(
+                        onClick = triggerReceiptScan,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DocumentScanner,
+                            contentDescription = "Scan Receipt",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Scan Receipt",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    // Voice Split AI Button
+                    Button(
+                        onClick = triggerVoiceSplit,
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (voiceRecognizer.isListening) Color(0xFFE53935) else MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (voiceRecognizer.isListening) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = "Voice Split",
+                            tint = if (voiceRecognizer.isListening) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (voiceRecognizer.isListening) "Listening..." else "Voice Split",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (voiceRecognizer.isListening) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // On-Device Offline AI Model Manager (Compact card)
+                when (val state = localModelState) {
+                    is LocalModelState.NotDownloaded -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clickable { viewModel.downloadOfflineAiModel() },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Enable Offline AI (Qwen 0.5B, 547 MB)",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Download",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    is LocalModelState.Downloading -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Downloading Offline AI... ${(state.progress * 100).toInt()}%",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { state.progress },
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    is LocalModelState.Ready -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFE8F5E9),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA5D6A7))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF2E7D32),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Offline AI Ready (Qwen 0.5B on-device)",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF1B5E20),
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Remove",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable { viewModel.deleteOfflineAiModel() }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    is LocalModelState.Error -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clickable { viewModel.downloadOfflineAiModel() },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Offline AI error: ${state.message} (tap to retry)",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    is LocalModelState.NotSupported -> {
+                        // Nothing shown on unsupported platforms
+                    }
+                }
+
+                // AI Status / Feedback Indicator
+                if (aiParseState.isLoading() || voiceRecognizer.isListening || !aiBannerMessage.isNullOrBlank()) {
+                    val isOffline = aiParseState.data?.isOfflineFallback == true || aiBannerMessage?.contains("offline", ignoreCase = true) == true
+                    val badgeColor = if (isOffline) Color(0xFFE65100) else MaterialTheme.colorScheme.primary
+                    val badgeBg = if (isOffline) Color(0xFFFFF3E0) else MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                    val badgeBorder = if (isOffline) Color(0xFFFFB74D) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = badgeBg,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, badgeBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (aiParseState.isLoading()) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "AI is parsing expense & splits...",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            } else if (voiceRecognizer.isListening) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = null,
+                                    tint = Color(0xFFE53935),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = if (voiceRecognizer.partialText.isNotBlank()) voiceRecognizer.partialText else "Listening... speak now",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            } else if (!aiBannerMessage.isNullOrBlank()) {
+                                Icon(
+                                    imageVector = if (isOffline) Icons.Default.CloudOff else Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = badgeColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = aiBannerMessage.orEmpty(),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isOffline) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (isOffline) Color(0xFFBF360C) else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { aiBannerMessage = null },
+                                    modifier = Modifier.size(20.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
 
                 // Large Amount Input Card

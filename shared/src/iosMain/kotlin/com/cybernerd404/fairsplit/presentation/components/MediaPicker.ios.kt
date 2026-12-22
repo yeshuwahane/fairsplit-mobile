@@ -3,6 +3,7 @@ package com.cybernerd404.fairsplit.presentation.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import com.cybernerd404.fairsplit.data.local.saveIosPendingReceiptData
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
 import io.github.aakira.napier.Napier
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,9 @@ private var activePickerDelegate: NSObject? = null
 @Composable
 actual fun rememberMediaPickerLauncher(
     onImagePicked: (uri: String) -> Unit,
-    onPermissionDenied: ((permission: String) -> Unit)?
+    onPermissionDenied: ((permission: String) -> Unit)?,
+    onImagePickedWithBase64: ((uri: String, base64: String?) -> Unit)?,
+    folder: String
 ): MediaPickerLauncher {
     val coroutineScope = rememberCoroutineScope()
     val syncDataSource = remember {
@@ -52,7 +55,9 @@ actual fun rememberMediaPickerLauncher(
                                 source = UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary,
                                 coroutineScope = coroutineScope,
                                 syncDataSource = syncDataSource,
-                                onImagePicked = onImagePicked
+                                folder = folder,
+                                onImagePicked = onImagePicked,
+                                onImagePickedWithBase64 = onImagePickedWithBase64
                             )
                         } else if (status == PHAuthorizationStatusNotDetermined) {
                             PHPhotoLibrary.requestAuthorization { newStatus ->
@@ -62,7 +67,9 @@ actual fun rememberMediaPickerLauncher(
                                             source = UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypePhotoLibrary,
                                             coroutineScope = coroutineScope,
                                             syncDataSource = syncDataSource,
-                                            onImagePicked = onImagePicked
+                                            folder = folder,
+                                            onImagePicked = onImagePicked,
+                                            onImagePickedWithBase64 = onImagePickedWithBase64
                                         )
                                     } else {
                                         onPermissionDenied?.invoke("Photo Library")
@@ -84,7 +91,9 @@ actual fun rememberMediaPickerLauncher(
                                 source = UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypeCamera,
                                 coroutineScope = coroutineScope,
                                 syncDataSource = syncDataSource,
-                                onImagePicked = onImagePicked
+                                folder = folder,
+                                onImagePicked = onImagePicked,
+                                onImagePickedWithBase64 = onImagePickedWithBase64
                             )
                         } else if (status == AVAuthorizationStatusNotDetermined) {
                             AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { granted ->
@@ -94,7 +103,9 @@ actual fun rememberMediaPickerLauncher(
                                             source = UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypeCamera,
                                             coroutineScope = coroutineScope,
                                             syncDataSource = syncDataSource,
-                                            onImagePicked = onImagePicked
+                                            folder = folder,
+                                            onImagePicked = onImagePicked,
+                                            onImagePickedWithBase64 = onImagePickedWithBase64
                                         )
                                     } else {
                                         onPermissionDenied?.invoke("Camera")
@@ -126,7 +137,9 @@ private fun presentImagePicker(
     source: UIImagePickerControllerSourceType,
     coroutineScope: kotlinx.coroutines.CoroutineScope,
     syncDataSource: RemoteSyncDataSource?,
-    onImagePicked: (String) -> Unit
+    folder: String = "receipts",
+    onImagePicked: (String) -> Unit,
+    onImagePickedWithBase64: ((String, String?) -> Unit)? = null
 ) {
     dispatch_async(dispatch_get_main_queue()) {
         val rootViewController = getTopViewController() ?: return@dispatch_async
@@ -143,20 +156,26 @@ private fun presentImagePicker(
                 val fileName = "receipt_ios_${timestamp}.jpg"
 
                 if (image != null) {
-                    val nsData = UIImageJPEGRepresentation(image, 0.75)
+                    val nsData = UIImageJPEGRepresentation(image, 0.72)
                     val base64 = nsData?.base64EncodedStringWithOptions(0u)
                     if (base64 != null && syncDataSource != null) {
                         coroutineScope.launch(Dispatchers.Default) {
-                            val remoteUrl = syncDataSource.uploadImage(fileName, base64, "image/jpeg")
+                            val remoteUrl = syncDataSource.uploadImage(fileName, base64, "image/jpeg", folder)
+                            val finalUri = remoteUrl ?: saveIosPendingReceiptData(nsData, fileName) ?: fileName
                             dispatch_async(dispatch_get_main_queue()) {
-                                onImagePicked(remoteUrl ?: fileName)
+                                onImagePicked(finalUri)
+                                onImagePickedWithBase64?.invoke(finalUri, base64)
                             }
                         }
                     } else {
-                        onImagePicked(fileName)
+                        val offlinePath = if (nsData != null) saveIosPendingReceiptData(nsData, fileName) else null
+                        val finalUri = offlinePath ?: fileName
+                        onImagePicked(finalUri)
+                        onImagePickedWithBase64?.invoke(finalUri, base64)
                     }
                 } else {
                     onImagePicked(fileName)
+                    onImagePickedWithBase64?.invoke(fileName, null)
                 }
 
                 picker.dismissViewControllerAnimated(true) {

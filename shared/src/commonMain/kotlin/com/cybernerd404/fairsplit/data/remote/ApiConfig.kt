@@ -4,18 +4,17 @@ import com.cybernerd404.fairsplit.getPlatform
 
 /**
  * Centralized API configuration for FairSplit backend connectivity.
- * Points to the production cloud backend hosted on Railway.
+ * Points to the production cloud backend hosted on Render.
  */
 object ApiConfig {
 
     /**
-     * Hosted production backend on Railway.
+     * Hosted production backend on Render.
      */
-    const val PRODUCTION_URL = "https://fairplit-backend-production.up.railway.app"
+    const val PRODUCTION_URL = "https://fairplit-backend.onrender.com"
 
     /**
-     * Set to true to test against local Ktor backend during local development if needed.
-     * Default is false (production hosted backend).
+     * Set to true only for local development (default is false for production builds).
      */
     var useLocalServer: Boolean = false
 
@@ -23,15 +22,14 @@ object ApiConfig {
      * Development host configuration.
      * Android emulator maps host's localhost to 10.0.2.2.
      * iOS simulator / Desktop connects to localhost directly.
-     * For physical devices over Wi-Fi, set [customHost] to your machine's Wi-Fi IP.
+     * For physical devices in local dev, use `adb reverse tcp:8080 tcp:8080` or set [customHost].
      */
     const val ANDROID_EMULATOR_HOST = "10.0.2.2"
-    const val LAN_HOST = "192.168.1.4"
-    const val LOCALHOST = "localhost"
+    const val LOCALHOST = "127.0.0.1"
     const val LOCAL_PORT = "8080"
 
     /**
-     * Set this if testing on a physical phone over a different Wi-Fi network or adb reverse.
+     * Optional override when testing against a local dev machine over Wi-Fi.
      */
     var customHost: String? = null
 
@@ -40,8 +38,7 @@ object ApiConfig {
             val platform = getPlatform()
             return when {
                 platform.isEmulator && platform.name.lowercase().contains("android") -> ANDROID_EMULATOR_HOST
-                platform.isEmulator -> LOCALHOST
-                else -> LAN_HOST
+                else -> LOCALHOST
             }
         }
 

@@ -6,8 +6,55 @@ import com.russhwolf.settings.set
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+class InMemorySettings : Settings {
+    private val map = mutableMapOf<String, Any>()
+    override val keys: Set<String> get() = map.keys.toSet()
+    override val size: Int get() = map.size
+    override fun clear() = map.clear()
+    override fun remove(key: String) { map.remove(key) }
+    override fun hasKey(key: String): Boolean = map.containsKey(key)
+
+    override fun putInt(key: String, value: Int) { map[key] = value }
+    override fun getInt(key: String, defaultValue: Int): Int = map[key] as? Int ?: defaultValue
+    override fun getIntOrNull(key: String): Int? = map[key] as? Int
+
+    override fun putLong(key: String, value: Long) { map[key] = value }
+    override fun getLong(key: String, defaultValue: Long): Long = map[key] as? Long ?: defaultValue
+    override fun getLongOrNull(key: String): Long? = map[key] as? Long
+
+    override fun putString(key: String, value: String) { map[key] = value }
+    override fun getString(key: String, defaultValue: String): String = map[key] as? String ?: defaultValue
+    override fun getStringOrNull(key: String): String? = map[key] as? String
+
+    override fun putFloat(key: String, value: Float) { map[key] = value }
+    override fun getFloat(key: String, defaultValue: Float): Float = map[key] as? Float ?: defaultValue
+    override fun getFloatOrNull(key: String): Float? = map[key] as? Float
+
+    override fun putDouble(key: String, value: Double) { map[key] = value }
+    override fun getDouble(key: String, defaultValue: Double): Double = map[key] as? Double ?: defaultValue
+    override fun getDoubleOrNull(key: String): Double? = map[key] as? Double
+
+    override fun putBoolean(key: String, value: Boolean) { map[key] = value }
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean = map[key] as? Boolean ?: defaultValue
+    override fun getBooleanOrNull(key: String): Boolean? = map[key] as? Boolean
+}
+
 object LocalDatabase {
-    private val settings: Settings by lazy { Settings() }
+    private var testSettingsOverride: Settings? = null
+    private val defaultSettings: Settings by lazy {
+        try {
+            Settings()
+        } catch (_: Throwable) {
+            // Host unit test fallback when Android Context is unavailable
+            InMemorySettings()
+        }
+    }
+    private val settings: Settings
+        get() = testSettingsOverride ?: defaultSettings
+
+    fun overrideSettingsForTest(customSettings: Settings?) {
+        testSettingsOverride = customSettings
+    }
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -28,6 +75,7 @@ object LocalDatabase {
     private const val KEY_AUTH_PHONE = "fairsplit_db_auth_phone_v1"
     private const val KEY_AUTH_PROVIDER = "fairsplit_db_auth_provider_v1"
     private const val KEY_RECENT_PEERS = "fairsplit_db_recent_peers_v1"
+    private const val KEY_OUTBOX_QUEUE = "fairsplit_db_sync_outbox_v1"
 
     fun isDatabaseInitialized(): Boolean {
         return settings.getBoolean(KEY_IS_INITIALIZED, false)
@@ -112,6 +160,18 @@ object LocalDatabase {
             json.decodeFromString<List<Expense>>(raw)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    fun deleteExpensesForEpic(epicId: String) {
+        try {
+            settings.remove(KEY_EXPENSES_PREFIX + epicId)
+            val existingKeys = getExpenseEpicIds().toMutableSet()
+            if (existingKeys.remove(epicId)) {
+                settings[KEY_EXPENSE_KEYS] = json.encodeToString(existingKeys.toList())
+            }
+        } catch (e: Exception) {
+            io.github.aakira.napier.Napier.w("DB deleteExpensesForEpic error: ${e.message}")
         }
     }
 
@@ -270,6 +330,67 @@ object LocalDatabase {
             }
         }
         saveRecentPeers(current)
+    }
+
+    // Persistent Sync Outbox (FIFO Queue)
+    fun getOutboxItems(): List<SyncOutboxItem> {
+        val raw = settings.getStringOrNull(KEY_OUTBOX_QUEUE) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<SyncOutboxItem>>(raw)
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveOutboxItems(items: List<SyncOutboxItem>) {
+        try {
+            settings[KEY_OUTBOX_QUEUE] = json.encodeToString(items)
+        } catch (e: Exception) {
+            io.github.aakira.napier.Napier.w("DB saveOutboxItems error: ${e.message}")
+        }
+    }
+
+    fun enqueueOutboxItem(item: SyncOutboxItem) {
+        val current = getOutboxItems().toMutableList()
+        // Deduplicate if already present by targetId and action
+        val existingIndex = current.indexOfFirst { it.targetId == item.targetId && it.action == item.action }
+        if (existingIndex >= 0) {
+            current[existingIndex] = item
+        } else {
+            current.add(item)
+        }
+        saveOutboxItems(current)
+    }
+
+    fun removeOutboxItem(itemId: String) {
+        val current = getOutboxItems().toMutableList()
+        current.removeAll { it.id == itemId }
+        saveOutboxItems(current)
+    }
+
+    fun updateOutboxItems(transform: (SyncOutboxItem) -> SyncOutboxItem) {
+        val current = getOutboxItems()
+        if (current.isEmpty()) return
+        val updated = current.map(transform)
+        saveOutboxItems(updated)
+    }
+
+    fun updateEpicSyncStatus(epicId: String, status: SyncStatus) {
+        val epics = getEpics()?.toMutableList() ?: return
+        val index = epics.indexOfFirst { it.id == epicId }
+        if (index >= 0) {
+            epics[index] = epics[index].copy(syncStatus = status)
+            saveEpics(epics)
+        }
+    }
+
+    fun updateExpenseSyncStatus(epicId: String, expenseId: String, status: SyncStatus) {
+        val expenses = getExpensesForEpic(epicId)?.toMutableList() ?: return
+        val index = expenses.indexOfFirst { it.id == expenseId }
+        if (index >= 0) {
+            expenses[index] = expenses[index].copy(syncStatus = status)
+            saveExpensesForEpic(epicId, expenses)
+        }
     }
 
     /**

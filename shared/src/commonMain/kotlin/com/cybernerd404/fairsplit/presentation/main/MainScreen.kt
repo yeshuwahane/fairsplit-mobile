@@ -25,6 +25,7 @@ import cafe.adriel.voyager.navigator.tab.TabNavigator
 import com.cybernerd404.fairsplit.presentation.components.FairSplitSpeedDialFab
 import com.cybernerd404.fairsplit.presentation.epics.EpicsTab
 import com.cybernerd404.fairsplit.presentation.epics.create.CreateEpicScreen
+import com.cybernerd404.fairsplit.presentation.expense.add.AddExpenseInitialAction
 import com.cybernerd404.fairsplit.presentation.expense.add.AddExpenseScreen
 import com.cybernerd404.fairsplit.presentation.home.HomeTab
 import com.cybernerd404.fairsplit.presentation.settings.SettingsTab
@@ -64,11 +65,17 @@ class MainScreen : Screen {
                     },
                     floatingActionButton = {
                         FairSplitSpeedDialFab(
-                            onAddExpenseClick = {
-                                rootNavigator.push(AddExpenseScreen())
-                            },
                             onCreateEpicClick = {
                                 rootNavigator.push(CreateEpicScreen())
+                            },
+                            onScanReceiptClick = {
+                                rootNavigator.push(AddExpenseScreen(initialAction = AddExpenseInitialAction.SCAN_RECEIPT))
+                            },
+                            onVoiceSplitClick = {
+                                rootNavigator.push(AddExpenseScreen(initialAction = AddExpenseInitialAction.VOICE_INPUT))
+                            },
+                            onNormalExpenseClick = {
+                                rootNavigator.push(AddExpenseScreen(initialAction = AddExpenseInitialAction.NONE))
                             }
                         )
                     },

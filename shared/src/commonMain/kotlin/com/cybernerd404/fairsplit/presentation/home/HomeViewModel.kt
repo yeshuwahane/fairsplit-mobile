@@ -39,6 +39,10 @@ class HomeViewModel(
             val result = getHomeOverviewUseCase()
             _overviewState.value = result
             _isRefreshing.value = false
+
+            screenModelScope.launch {
+                print("step")
+            }
         }
     }
 }

@@ -33,6 +33,7 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.Tab
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import com.cybernerd404.fairsplit.domain.model.Epic
+import com.cybernerd404.fairsplit.domain.model.SyncStatus
 import com.cybernerd404.fairsplit.domain.model.UserProfile
 import com.cybernerd404.fairsplit.presentation.components.*
 import com.cybernerd404.fairsplit.presentation.epics.detail.EpicDetailScreen
@@ -385,8 +386,33 @@ private fun EpicSummaryCard(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                if (epic.syncStatus != SyncStatus.SYNCED) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(FairSplitColors.AccentAmber.copy(alpha = 0.15f))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Sync,
+                            contentDescription = "Pending sync",
+                            tint = FairSplitColors.AccentAmber,
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Text(
+                            text = "Pending",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = FairSplitColors.AccentAmber
+                        )
+                    }
+                }
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = null,

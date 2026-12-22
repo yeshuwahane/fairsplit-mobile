@@ -50,7 +50,8 @@ fun EditProfileModal(
             avatarUrl = path
             showAvatarPicker = false
         },
-        onPermissionDenied = { _ -> }
+        onPermissionDenied = { _ -> },
+        folder = "avatars"
     )
 
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -347,6 +348,7 @@ fun EditProfileModal(
                     value = upiId,
                     onValueChange = { upiId = it; errorMessage = null },
                     label = { Text("UPI ID (Optional)") },
+                    placeholder = { Text("e.g. name@okhdfcbank") },
                     leadingIcon = {
                         Icon(imageVector = Icons.Default.AccountBalanceWallet, contentDescription = null, tint = FairSplitColors.PrimaryGreen)
                     },
@@ -378,10 +380,13 @@ fun EditProfileModal(
                     onClick = {
                         focusManager.clearFocus()
                         keyboardController?.hide()
+                        val trimmedUpi = upiId.trim()
                         if (name.isBlank()) {
                             errorMessage = "Name cannot be empty"
+                        } else if (trimmedUpi.isNotEmpty() && (!trimmedUpi.contains("@") || trimmedUpi.contains(" "))) {
+                            errorMessage = "Enter a valid UPI ID (e.g. name@okhdfcbank)"
                         } else {
-                            onSave(name.trim(), email.trim(), phone.trim(), upiId.trim(), avatarUrl)
+                            onSave(name.trim(), email.trim(), phone.trim(), trimmedUpi, avatarUrl)
                             onDismiss()
                         }
                     },

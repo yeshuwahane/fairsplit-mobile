@@ -14,5 +14,7 @@ interface MediaPickerLauncher {
 @Composable
 expect fun rememberMediaPickerLauncher(
     onImagePicked: (uri: String) -> Unit,
-    onPermissionDenied: ((permission: String) -> Unit)? = null
+    onPermissionDenied: ((permission: String) -> Unit)? = null,
+    onImagePickedWithBase64: ((uri: String, base64: String?) -> Unit)? = null,
+    folder: String = "receipts"
 ): MediaPickerLauncher

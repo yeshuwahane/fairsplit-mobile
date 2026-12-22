@@ -73,6 +73,14 @@ class GetAuthSessionUseCase(
     fun hasActiveSession(): Boolean = authRepository.hasActiveSession()
 }
 
+class RegisterFcmTokenUseCase(
+    private val authRepository: AuthRepository
+) {
+    operator fun invoke(fcmToken: String): Flow<DataResource<Boolean>> {
+        return authRepository.registerFcmToken(fcmToken)
+    }
+}
+
 class LogoutUseCase(
     private val authRepository: AuthRepository
 ) {

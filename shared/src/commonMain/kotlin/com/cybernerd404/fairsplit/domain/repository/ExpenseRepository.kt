@@ -38,5 +38,13 @@ interface ExpenseRepository {
         note: String?,
         receiptUrl: String? = null
     ): DataResource<Transaction>
+    suspend fun parseExpenseWithAi(
+        rawText: String? = null,
+        sourceType: String = "RECEIPT",
+        promptText: String? = null,
+        imageBase64: String? = null,
+        mimeType: String? = null,
+        memberNames: List<String> = emptyList()
+    ): DataResource<com.cybernerd404.fairsplit.domain.model.AiExpenseParseResult>
 }
 

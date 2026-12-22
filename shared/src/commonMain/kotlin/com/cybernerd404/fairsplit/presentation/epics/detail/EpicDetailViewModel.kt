@@ -2,13 +2,17 @@ package com.cybernerd404.fairsplit.presentation.epics.detail
 
 import cafe.adriel.voyager.core.model.ScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
+import com.cybernerd404.fairsplit.data.local.MockDataProvider
 import com.cybernerd404.fairsplit.data.utils.DataResource
+import com.cybernerd404.fairsplit.data.utils.isValidUuid
 import com.cybernerd404.fairsplit.domain.model.Epic
 import com.cybernerd404.fairsplit.domain.model.Expense
 import com.cybernerd404.fairsplit.domain.model.Member
+import com.cybernerd404.fairsplit.domain.model.SyncStatus
 import com.cybernerd404.fairsplit.domain.usecase.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 import com.cybernerd404.fairsplit.data.remote.realtime.RealtimeDataSource
@@ -61,14 +65,30 @@ class EpicDetailViewModel(
     private var debounceJob: kotlinx.coroutines.Job? = null
     private var realtimeJob: kotlinx.coroutines.Job? = null
 
+    private fun resolvedEpicId(): String = MockDataProvider.resolveEpicId(epicId)
+
     fun startRealtimeSubscription() {
         if (realtimeDataSource == null) return
         if (realtimeJob?.isActive == true) return
 
-        realtimeDataSource.connectToEpic(epicId)
         realtimeJob = screenModelScope.launch {
+            var targetId = resolvedEpicId()
+            val localEpic = MockDataProvider.allEpics.firstOrNull { it.id == targetId }
+            if (!isValidUuid(targetId) || localEpic?.syncStatus == SyncStatus.PENDING_CREATE) {
+                // Wait until outbox finishes creating the epic on the server & remaps/syncs its UUID
+                val syncedList = MockDataProvider.epicsFlow.first { epics ->
+                    val currentId = resolvedEpicId()
+                    val found = epics.firstOrNull { it.id == currentId }
+                    found != null && found.syncStatus != SyncStatus.PENDING_CREATE && isValidUuid(found.id)
+                }
+                val currentId = resolvedEpicId()
+                targetId = syncedList.firstOrNull { it.id == currentId }?.id ?: currentId
+            }
+
+            realtimeDataSource.connectToEpic(targetId)
             realtimeDataSource.events.collect { event ->
-                if (event.epicId == epicId) {
+                val currentId = resolvedEpicId()
+                if (event.epicId == currentId || event.epicId == epicId) {
                     io.github.aakira.napier.Napier.d(tag = "FAIRSPLIT_REALTIME", message = "WebSocket EVENT TYPE: ${event.type} for epic ${event.epicId}")
                     when (event.type) {
                         RealtimeEventType.EXPENSE_CREATED,
@@ -125,13 +145,14 @@ class EpicDetailViewModel(
             pendingRefreshActivities = false
             pendingRefreshTransactions = false
 
+            val targetId = resolvedEpicId()
             io.github.aakira.napier.Napier.d(
                 tag = "FAIRSPLIT_REALTIME",
-                message = "REST REFRESH START: epicId=$epicId, doEpic=$doEpic, doExpenses=$doExpenses, doActivities=$doActivities, doTransactions=$doTransactions"
+                message = "REST REFRESH START: epicId=$targetId, doEpic=$doEpic, doExpenses=$doExpenses, doActivities=$doActivities, doTransactions=$doTransactions"
             )
 
             if (doEpic) {
-                val epicResult = getEpicDetailUseCase(epicId)
+                val epicResult = getEpicDetailUseCase(targetId)
                 if (epicResult.isSuccess() && epicResult.data != null) {
                     _epicState.value = epicResult
                     io.github.aakira.napier.Napier.d(
@@ -141,7 +162,7 @@ class EpicDetailViewModel(
                 }
             }
             if (doExpenses) {
-                val expensesResult = getExpensesForEpicUseCase(epicId)
+                val expensesResult = getExpensesForEpicUseCase(targetId)
                 if (expensesResult.isSuccess() && expensesResult.data != null) {
                     _expensesState.value = expensesResult
                     io.github.aakira.napier.Napier.d(
@@ -151,7 +172,7 @@ class EpicDetailViewModel(
                 }
             }
             if (doActivities) {
-                val activitiesResult = getEpicActivitiesUseCase(epicId)
+                val activitiesResult = getEpicActivitiesUseCase(targetId)
                 if (activitiesResult.isSuccess() && activitiesResult.data != null) {
                     _activitiesState.value = activitiesResult
                     io.github.aakira.napier.Napier.d(
@@ -179,20 +200,21 @@ class EpicDetailViewModel(
         realtimeDataSource?.disconnect()
     }
 
-    fun refresh(id: String = epicId) {
+    fun refresh(id: String = resolvedEpicId()) {
+        val targetId = MockDataProvider.resolveEpicId(id)
         screenModelScope.launch {
             _isRefreshing.value = true
-            val epicResult = getEpicDetailUseCase(id)
+            val epicResult = getEpicDetailUseCase(targetId)
             if (epicResult.isSuccess() && epicResult.data != null) {
                 _epicState.value = epicResult
             }
 
-            val expensesResult = getExpensesForEpicUseCase(id)
+            val expensesResult = getExpensesForEpicUseCase(targetId)
             if (expensesResult.isSuccess() && expensesResult.data != null) {
                 _expensesState.value = expensesResult
             }
 
-            val activitiesResult = getEpicActivitiesUseCase(id)
+            val activitiesResult = getEpicActivitiesUseCase(targetId)
             if (activitiesResult.isSuccess() && activitiesResult.data != null) {
                 _activitiesState.value = activitiesResult
             }
@@ -205,37 +227,39 @@ class EpicDetailViewModel(
         _selectedTab.value = tab
     }
 
-    fun loadData(id: String = epicId) {
+    fun loadData(id: String = resolvedEpicId()) {
+        val targetId = MockDataProvider.resolveEpicId(id)
         screenModelScope.launch {
             _epicState.value = DataResource.loading()
             _expensesState.value = DataResource.loading()
             _activitiesState.value = DataResource.loading()
 
-            val epicResult = getEpicDetailUseCase(id)
+            val epicResult = getEpicDetailUseCase(targetId)
             _epicState.value = epicResult
 
-            val expensesResult = getExpensesForEpicUseCase(id)
+            val expensesResult = getExpensesForEpicUseCase(targetId)
             _expensesState.value = expensesResult
 
-            val activitiesResult = getEpicActivitiesUseCase(id)
+            val activitiesResult = getEpicActivitiesUseCase(targetId)
             _activitiesState.value = activitiesResult
             getTransactionsUseCase?.invoke()
         }
     }
 
-    fun refreshSilently(id: String = epicId) {
+    fun refreshSilently(id: String = resolvedEpicId()) {
+        val targetId = MockDataProvider.resolveEpicId(id)
         screenModelScope.launch {
-            val epicResult = getEpicDetailUseCase(id)
+            val epicResult = getEpicDetailUseCase(targetId)
             if (epicResult.isSuccess() && epicResult.data != null) {
                 _epicState.value = epicResult
             }
 
-            val expensesResult = getExpensesForEpicUseCase(id)
+            val expensesResult = getExpensesForEpicUseCase(targetId)
             if (expensesResult.isSuccess() && expensesResult.data != null) {
                 _expensesState.value = expensesResult
             }
 
-            val activitiesResult = getEpicActivitiesUseCase(id)
+            val activitiesResult = getEpicActivitiesUseCase(targetId)
             if (activitiesResult.isSuccess() && activitiesResult.data != null) {
                 _activitiesState.value = activitiesResult
             }
@@ -244,8 +268,9 @@ class EpicDetailViewModel(
     }
 
     fun addMember(memberName: String) {
+        val targetId = resolvedEpicId()
         screenModelScope.launch {
-            val result = addMemberToEpicUseCase(epicId, memberName)
+            val result = addMemberToEpicUseCase(targetId, memberName)
             if (result.isSuccess() && result.data != null) {
                 _epicState.value = result
                 loadData()
@@ -254,11 +279,12 @@ class EpicDetailViewModel(
     }
 
     fun removeMember(memberId: String) {
+        val targetId = resolvedEpicId()
         screenModelScope.launch {
-            val result = removeMemberFromEpicUseCase(epicId, memberId)
+            val result = removeMemberFromEpicUseCase(targetId, memberId)
             if (result.isSuccess() && result.data != null) {
                 _epicState.value = result
-                val expResult = getExpensesForEpicUseCase(epicId)
+                val expResult = getExpensesForEpicUseCase(targetId)
                 _expensesState.value = expResult
                 loadData()
             }
@@ -266,9 +292,10 @@ class EpicDetailViewModel(
     }
 
     fun settleDebt(payer: Member, receiver: Member, amount: Double, note: String?, receiptUrl: String? = null) {
+        val targetId = resolvedEpicId()
         screenModelScope.launch {
             val result = recordSettlementUseCase(
-                epicId = epicId,
+                epicId = targetId,
                 payerId = payer.id,
                 receiverId = receiver.id,
                 amount = amount,
@@ -283,8 +310,9 @@ class EpicDetailViewModel(
     }
 
     fun deleteEpic(onSuccess: () -> Unit) {
+        val targetId = resolvedEpicId()
         screenModelScope.launch {
-            val result = deleteEpicUseCase?.invoke(epicId)
+            val result = deleteEpicUseCase?.invoke(targetId)
             if (result?.isSuccess() == true && result.data == true) {
                 onSuccess()
             }

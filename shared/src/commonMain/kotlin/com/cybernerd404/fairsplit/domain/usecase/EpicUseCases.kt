@@ -4,6 +4,13 @@ import com.cybernerd404.fairsplit.data.utils.DataResource
 import com.cybernerd404.fairsplit.domain.model.Epic
 import com.cybernerd404.fairsplit.domain.model.EpicStatus
 import com.cybernerd404.fairsplit.domain.repository.EpicRepository
+import kotlinx.coroutines.flow.Flow
+
+class ObserveEpicsUseCase(private val epicRepository: EpicRepository) {
+    operator fun invoke(status: EpicStatus? = null): Flow<List<Epic>> {
+        return epicRepository.observeEpics(status)
+    }
+}
 
 class GetEpicsUseCase(private val epicRepository: EpicRepository) {
     suspend operator fun invoke(status: EpicStatus? = null): DataResource<List<Epic>> {

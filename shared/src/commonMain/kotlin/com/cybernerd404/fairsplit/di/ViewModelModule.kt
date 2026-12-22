@@ -18,11 +18,11 @@ val viewModelModule = module {
     factory { CreateEpicViewModel(get(), get()) }
     factory { (expenseId: String) -> ExpenseDetailViewModel(expenseId, get(), get()) }
     factory { (initialEpicId: String?, existingExpenseId: String?) ->
-        AddExpenseViewModel(initialEpicId, existingExpenseId, get(), get(), get(), get(), get())
+        AddExpenseViewModel(initialEpicId, existingExpenseId, get(), get(), get(), get(), get(), get(), getOrNull())
     }
     single { TransactionsViewModel(get(), get()) }
     factory { (transactionId: String) -> TransactionDetailViewModel(transactionId, get(), get(), get(), get()) }
     single { SettingsViewModel(get(), get(), get(), get(), get(), get(), get()) }
-    factory { com.cybernerd404.fairsplit.presentation.auth.AuthViewModel(get(), get(), get(), get(), get()) }
+    factory { com.cybernerd404.fairsplit.presentation.auth.AuthViewModel(get(), get(), get(), get(), get(), get()) }
     factory { com.cybernerd404.fairsplit.presentation.auth.ProfileSetupViewModel(get(), get()) }
 }

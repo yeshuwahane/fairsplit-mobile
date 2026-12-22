@@ -14,6 +14,7 @@ import com.cybernerd404.fairsplit.domain.model.UserProfile
 import com.cybernerd404.fairsplit.domain.repository.AuthRepository
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteUserDataSource
 import com.cybernerd404.fairsplit.data.remote.dto.toDto
+import com.cybernerd404.fairsplit.getPlatform
 import io.github.aakira.napier.Napier
 import com.cybernerd404.fairsplit.data.utils.currentTimeMillis
 import kotlinx.coroutines.flow.Flow
@@ -89,6 +90,13 @@ class AuthRepositoryImpl(
                     profileCompleted = backendUser.profileCompleted,
                     authIdentities = listOf(phoneIdentity)
                 )
+
+                // Clear stale local data if switching users or from an unauthenticated/dev session
+                val prevUserId = LocalDatabase.getUserProfile()?.id
+                if (!prevUserId.isNullOrBlank() && prevUserId != user.id) {
+                    LocalDatabase.clearAllData()
+                    MockDataProvider.resetAllData()
+                }
 
                 // Store backend JWT session tokens
                 tokenStorage.setAccessToken(backendAuth.accessToken)
@@ -177,6 +185,12 @@ class AuthRepositoryImpl(
                     profileCompleted = backendUser.profileCompleted || backendUser.name.isNotBlank(),
                     authIdentities = listOf(googleIdentity)
                 )
+
+                val prevUserId = LocalDatabase.getUserProfile()?.id
+                if (!prevUserId.isNullOrBlank() && prevUserId != user.id) {
+                    LocalDatabase.clearAllData()
+                    MockDataProvider.resetAllData()
+                }
 
                 tokenStorage.setAccessToken(backendAuth.accessToken)
                 tokenStorage.setRefreshToken(backendAuth.refreshToken)
@@ -362,6 +376,9 @@ class AuthRepositoryImpl(
                 MockDataProvider.updateCurrentUser(remoteProfile)
                 emit(DataResource.success(remoteProfile))
                 return@flow
+            } catch (e: com.cybernerd404.fairsplit.data.local.UnauthorizedException) {
+                emit(DataResource.error(e))
+                return@flow
             } catch (e: Exception) {
                 Napier.w(tag = "FAIRSPLIT_AUTH", message = "Remote getCurrentUser failed, falling back to local: ${e.message}")
             }
@@ -382,6 +399,9 @@ class AuthRepositoryImpl(
                 try {
                     val remote = remoteUserDataSource.updateProfile(completedProfile.toDto()).toDomain()
                     remote
+                } catch (e: com.cybernerd404.fairsplit.data.local.UnauthorizedException) {
+                    emit(DataResource.error(e))
+                    return@flow
                 } catch (e: Exception) {
                     Napier.e(tag = "FAIRSPLIT_AUTH", message = "Remote profile update failed, saving locally: ${e.message}", throwable = e)
                     completedProfile
@@ -400,9 +420,21 @@ class AuthRepositoryImpl(
     override fun registerFcmToken(fcmToken: String): Flow<DataResource<Boolean>> = flow {
         emit(DataResource.loading())
         try {
-            Napier.i(tag = "FAIRSPLIT_AUTH", message = "FCM token registered with backend context: $fcmToken")
-            emit(DataResource.success(true))
+            val cleanToken = fcmToken.trim()
+            if (cleanToken.isBlank()) {
+                emit(DataResource.success(false))
+                return@flow
+            }
+            if (remoteUserDataSource == null || !tokenStorage.hasValidSession()) {
+                Napier.d(tag = "FAIRSPLIT_AUTH", message = "Skipping FCM token upload (no active session)")
+                emit(DataResource.success(false))
+                return@flow
+            }
+            val platform = if (getPlatform().name.lowercase().contains("ios")) "ios" else "android"
+            val ok = remoteUserDataSource.registerFcmToken(cleanToken, platform)
+            emit(DataResource.success(ok))
         } catch (e: Exception) {
+            Napier.w(tag = "FAIRSPLIT_AUTH", message = "Failed registering FCM token: ${e.message}")
             emit(DataResource.error(e))
         }
     }

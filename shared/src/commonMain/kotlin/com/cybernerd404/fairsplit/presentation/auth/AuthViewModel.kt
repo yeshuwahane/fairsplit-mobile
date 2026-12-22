@@ -7,6 +7,7 @@ import com.cybernerd404.fairsplit.domain.auth.GoogleSignInResult
 import com.cybernerd404.fairsplit.domain.model.UserProfile
 import com.cybernerd404.fairsplit.domain.notification.PushNotificationManager
 import com.cybernerd404.fairsplit.domain.usecase.GoogleSignInUseCase
+import com.cybernerd404.fairsplit.domain.usecase.RegisterFcmTokenUseCase
 import com.cybernerd404.fairsplit.domain.usecase.RequestPhoneOtpUseCase
 import com.cybernerd404.fairsplit.domain.usecase.VerifyPhoneOtpUseCase
 import io.github.aakira.napier.Napier
@@ -29,7 +30,8 @@ class AuthViewModel(
     private val verifyPhoneOtpUseCase: VerifyPhoneOtpUseCase,
     private val googleSignInUseCase: GoogleSignInUseCase,
     private val googleAuthManager: GoogleAuthManager,
-    private val pushNotificationManager: PushNotificationManager
+    private val pushNotificationManager: PushNotificationManager,
+    private val registerFcmTokenUseCase: RegisterFcmTokenUseCase? = null
 ) : ScreenModel {
 
     private val _uiState = MutableStateFlow<AuthUiState>(AuthUiState.Idle)
@@ -145,10 +147,14 @@ class AuthViewModel(
             try {
                 val token = pushNotificationManager.getFcmToken()
                 if (!token.isNullOrBlank()) {
-                    Napier.i(tag = "FAIRSPLIT_AUTH", message = "FCM token dispatched for authenticated user: $token")
+                    registerFcmTokenUseCase?.invoke(token)?.collect { res ->
+                        if (res.isSuccess()) {
+                            Napier.i(tag = "FAIRSPLIT_AUTH", message = "FCM token synced with backend after login")
+                        }
+                    }
                 }
             } catch (e: Exception) {
-                Napier.w(tag = "FAIRSPLIT_AUTH", message = "Could not retrieve FCM token: ${e.message}")
+                Napier.w(tag = "FAIRSPLIT_AUTH", message = "Could not retrieve/register FCM token: ${e.message}")
             }
         }
     }
