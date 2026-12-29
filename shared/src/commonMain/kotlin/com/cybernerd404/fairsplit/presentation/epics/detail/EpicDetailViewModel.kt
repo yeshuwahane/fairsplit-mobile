@@ -118,6 +118,8 @@ class EpicDetailViewModel(
     private var pendingRefreshActivities = false
     private var pendingRefreshTransactions = false
     private var debounceJob: kotlinx.coroutines.Job? = null
+    private var activeRefreshJob: kotlinx.coroutines.Job? = null
+    private var refreshQueuedWhileActive = false
     private var realtimeJob: kotlinx.coroutines.Job? = null
 
     private fun resolvedEpicId(): String = MockDataProvider.resolveEpicId(epicId)
@@ -187,69 +189,87 @@ class EpicDetailViewModel(
         if (activities) pendingRefreshActivities = true
         if (transactions) pendingRefreshTransactions = true
 
+        // Cancel only the debounce timer so in-flight HTTP GETs and outbox writes are never aborted mid-request
         debounceJob?.cancel()
         debounceJob = screenModelScope.launch {
             kotlinx.coroutines.delay(100) // coalesce bursts of events occurring within 100ms window
-            val doEpic = pendingRefreshEpic
-            val doExpenses = pendingRefreshExpenses
-            val doActivities = pendingRefreshActivities
-            val doTransactions = pendingRefreshTransactions
+            if (activeRefreshJob?.isActive == true) {
+                refreshQueuedWhileActive = true
+                return@launch
+            }
+            launchCoalescedRefreshLoop()
+        }
+    }
 
-            pendingRefreshEpic = false
-            pendingRefreshExpenses = false
-            pendingRefreshActivities = false
-            pendingRefreshTransactions = false
+    private fun launchCoalescedRefreshLoop() {
+        activeRefreshJob = screenModelScope.launch {
+            do {
+                refreshQueuedWhileActive = false
+                val doEpic = pendingRefreshEpic
+                val doExpenses = pendingRefreshExpenses
+                val doActivities = pendingRefreshActivities
+                val doTransactions = pendingRefreshTransactions
 
-            val targetId = resolvedEpicId()
-            io.github.aakira.napier.Napier.d(
-                tag = "FAIRSPLIT_REALTIME",
-                message = "REST REFRESH START: epicId=$targetId, doEpic=$doEpic, doExpenses=$doExpenses, doActivities=$doActivities, doTransactions=$doTransactions"
-            )
+                pendingRefreshEpic = false
+                pendingRefreshExpenses = false
+                pendingRefreshActivities = false
+                pendingRefreshTransactions = false
 
-            if (doEpic) {
-                val epicResult = getEpicDetailUseCase(targetId)
-                if (epicResult.isSuccess() && epicResult.data != null) {
-                    _epicState.value = epicResult
-                    io.github.aakira.napier.Napier.d(
-                        tag = "FAIRSPLIT_REALTIME",
-                        message = "STATE UPDATED: epic=${epicResult.data?.name}, members=${epicResult.data?.memberCount}"
-                    )
+                if (!doEpic && !doExpenses && !doActivities && !doTransactions) break
+
+                val targetId = resolvedEpicId()
+                io.github.aakira.napier.Napier.d(
+                    tag = "FAIRSPLIT_REALTIME",
+                    message = "REST REFRESH START: epicId=$targetId, doEpic=$doEpic, doExpenses=$doExpenses, doActivities=$doActivities, doTransactions=$doTransactions"
+                )
+
+                if (doEpic) {
+                    val epicResult = getEpicDetailUseCase(targetId)
+                    if (epicResult.isSuccess() && epicResult.data != null) {
+                        _epicState.value = epicResult
+                        io.github.aakira.napier.Napier.d(
+                            tag = "FAIRSPLIT_REALTIME",
+                            message = "STATE UPDATED: epic=${epicResult.data?.name}, members=${epicResult.data?.memberCount}"
+                        )
+                    }
                 }
-            }
-            if (doExpenses) {
-                val expensesResult = getExpensesForEpicUseCase(targetId)
-                if (expensesResult.isSuccess() && expensesResult.data != null) {
-                    _expensesState.value = expensesResult
-                    io.github.aakira.napier.Napier.d(
-                        tag = "FAIRSPLIT_REALTIME",
-                        message = "STATE UPDATED: expenses count=${expensesResult.data?.size}"
-                    )
+                if (doExpenses) {
+                    val expensesResult = getExpensesForEpicUseCase(targetId)
+                    if (expensesResult.isSuccess() && expensesResult.data != null) {
+                        _expensesState.value = expensesResult
+                        io.github.aakira.napier.Napier.d(
+                            tag = "FAIRSPLIT_REALTIME",
+                            message = "STATE UPDATED: expenses count=${expensesResult.data?.size}"
+                        )
+                    }
                 }
-            }
-            if (doActivities) {
-                val activitiesResult = getEpicActivitiesUseCase(targetId)
-                if (activitiesResult.isSuccess() && activitiesResult.data != null) {
-                    _activitiesState.value = activitiesResult
-                    io.github.aakira.napier.Napier.d(
-                        tag = "FAIRSPLIT_REALTIME",
-                        message = "STATE UPDATED: activities count=${activitiesResult.data?.size}"
-                    )
+                if (doActivities) {
+                    val activitiesResult = getEpicActivitiesUseCase(targetId)
+                    if (activitiesResult.isSuccess() && activitiesResult.data != null) {
+                        _activitiesState.value = activitiesResult
+                        io.github.aakira.napier.Napier.d(
+                            tag = "FAIRSPLIT_REALTIME",
+                            message = "STATE UPDATED: activities count=${activitiesResult.data?.size}"
+                        )
+                    }
                 }
-            }
-            if (doTransactions) {
-                getTransactionsUseCase?.invoke()
-            }
+                if (doTransactions) {
+                    getTransactionsUseCase?.invoke()
+                }
 
-            io.github.aakira.napier.Napier.d(
-                tag = "FAIRSPLIT_REALTIME",
-                message = "REST REFRESH COMPLETE: epicId=$epicId"
-            )
+                io.github.aakira.napier.Napier.d(
+                    tag = "FAIRSPLIT_REALTIME",
+                    message = "REST REFRESH COMPLETE: epicId=$epicId"
+                )
+            } while (refreshQueuedWhileActive || pendingRefreshEpic || pendingRefreshExpenses || pendingRefreshActivities || pendingRefreshTransactions)
         }
     }
 
     override fun onDispose() {
         debounceJob?.cancel()
         debounceJob = null
+        activeRefreshJob?.cancel()
+        activeRefreshJob = null
         realtimeJob?.cancel()
         realtimeJob = null
         realtimeDataSource?.disconnect()

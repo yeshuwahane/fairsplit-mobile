@@ -11,6 +11,7 @@ import com.cybernerd404.fairsplit.data.repository.ExpenseRepositoryImpl
 import com.cybernerd404.fairsplit.data.utils.generateUuidV4
 import com.cybernerd404.fairsplit.domain.model.*
 import com.cybernerd404.fairsplit.presentation.components.SyncVisualState
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
@@ -26,6 +27,7 @@ class OfflineFirstOutboxSyncTest {
         var isOffline: Boolean = false
         var coldStartErrorMessage: String? = null
         var throwTimeoutAfterNextSaveEpicCommit: Boolean = false
+        var onExpenseResponseSuspender: (suspend () -> Unit)? = null
 
         val callLog = mutableListOf<String>()
         val serverEpics = mutableListOf<EpicDto>()
@@ -115,6 +117,7 @@ class OfflineFirstOutboxSyncTest {
 
             val created = expense.copy(id = generateUuidV4(), syncStatus = "SYNCED")
             serverExpenses.add(created)
+            onExpenseResponseSuspender?.invoke()
             return created
         }
 
@@ -513,5 +516,54 @@ class OfflineFirstOutboxSyncTest {
         val syncedSettlement = MockDataProvider.expensesByEpicId[syncedEpic.id]?.firstOrNull { it.isSettlement }
         assertEquals(SyncStatus.SYNCED, syncedSettlement?.syncStatus)
         assertEquals(SyncVisualState.SYNCED_FLASH, outboxSyncManager.cardSyncStates.value[syncedSettlement?.id])
+    }
+
+    @Test
+    fun cancellingCallerCoroutineMidOutboxPost_doesNotAbortFlushOrCauseDuplicateRetries() = runTest {
+        fakeRemote.isOffline = false
+        val epic = epicRepository.createEpic("CancellingCaller Trip", listOf("Yash", "Rahul")).data!!
+        outboxSyncManager.flushOutbox()
+        val syncedEpic = MockDataProvider.allEpics.first()
+
+        // Create offline expense
+        fakeRemote.isOffline = true
+        val payer = syncedEpic.members.first { it.isCurrentUser }
+        expenseRepository.addExpense(
+            epicId = syncedEpic.id,
+            title = "Hotel Dinner",
+            amount = 505.0,
+            payerId = payer.id,
+            participantIds = syncedEpic.members.map { it.id },
+            category = ExpenseCategory.FOOD,
+            note = null,
+            receiptUrl = null
+        )
+        assertTrue(LocalDatabase.getOutboxItems().any { it.action == OutboxAction.CREATE_EXPENSE })
+
+        // Pause inside FakeRemoteSyncDataSource.addExpense after server commits, before HTTP response returns
+        val postReached = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val allowResponse = kotlinx.coroutines.CompletableDeferred<Unit>()
+        fakeRemote.onExpenseResponseSuspender = {
+            postReached.complete(Unit)
+            allowResponse.await()
+        }
+        fakeRemote.isOffline = false
+
+        // Caller (like EpicDetailViewModel.debounceJob) starts flushOutbox, then gets cancelled mid-flight
+        val callerJob = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.EmptyCoroutineContext).launch {
+            outboxSyncManager.flushOutbox()
+        }
+        postReached.await()
+        callerJob.cancel()
+        allowResponse.complete(Unit)
+
+        // Awaiting flushOutbox again joins/completes the single-flight outbox job without re-POSTing
+        outboxSyncManager.flushOutbox()
+
+        assertEquals(1, fakeRemote.serverExpenses.count { it.title == "Hotel Dinner" })
+        assertTrue(LocalDatabase.getOutboxItems().isEmpty())
+        val finalExpenses = MockDataProvider.expensesByEpicId[syncedEpic.id].orEmpty()
+        assertEquals(1, finalExpenses.size)
+        assertEquals(SyncStatus.SYNCED, finalExpenses[0].syncStatus)
     }
 }

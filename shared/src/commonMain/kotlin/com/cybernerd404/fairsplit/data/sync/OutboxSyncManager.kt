@@ -20,17 +20,23 @@ import com.cybernerd404.fairsplit.presentation.components.SyncVisualState
 import com.cybernerd404.fairsplit.presentation.components.toSyncVisualState
 import io.github.aakira.napier.Napier
 import io.ktor.client.plugins.ClientRequestException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -56,6 +62,8 @@ class OutboxSyncManager(
     private val localImageCleaner: (String?) -> Unit = { LocalImageStorage.deletePendingFileIfOwned(it) }
 ) {
     private val syncMutex = Mutex()
+    private val jobMutex = Mutex()
+    private var activeFlushJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
@@ -221,11 +229,34 @@ class OutboxSyncManager(
     }
 
     /**
-     * Processes outbox items in strict FIFO order guarded by a Mutex.
+     * Launches or joins the single-flight outbox flush inside [scope] (`SupervisorJob() + Dispatchers.IO`)
+     * so cancelling a caller coroutine (e.g. UI navigation or WebSocket refresh debounce) NEVER cancels
+     * an in-flight POST/PUT/DELETE request.
+     */
+    suspend fun flushOutbox() {
+        val flushJob = withContext(NonCancellable) {
+            jobMutex.withLock {
+                val existing = activeFlushJob
+                if (existing != null && existing.isActive) {
+                    existing
+                } else {
+                    scope.launch {
+                        flushOutboxInternal()
+                    }.also { launched ->
+                        activeFlushJob = launched
+                    }
+                }
+            }
+        }
+        flushJob.join()
+    }
+
+    /**
+     * Processes outbox items in strict FIFO order guarded by a Mutex inside [scope].
      * Re-reads the queue head on every iteration so ID remappings from CREATE_EPIC / CREATE_EXPENSE
      * are immediately reflected in subsequent dependent outbox items.
      */
-    suspend fun flushOutbox() {
+    private suspend fun flushOutboxInternal() {
         syncMutex.withLock {
             val initialItems = LocalDatabase.getOutboxItems()
             if (initialItems.isEmpty()) {
@@ -427,6 +458,14 @@ class OutboxSyncManager(
         } catch (e: SerializationException) {
             Napier.w(tag = "FAIRSPLIT_SYNC", message = "Serialization failed for outbox item ${item.action}: ${e.message}")
             ProcessOutcome(success = false, permanentFailure = true)
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) {
+                throw e
+            }
+            // Genuine HTTP request timeouts (which extend CancellationException on Ktor engines)
+            // happen while our SupervisorJob scope is still active and should be retried cleanly.
+            Napier.w(tag = "FAIRSPLIT_SYNC", message = "Outbox HTTP request timed out for ${item.action}: ${e.message}")
+            ProcessOutcome(success = false, permanentFailure = false)
         } catch (e: Exception) {
             Napier.w(tag = "FAIRSPLIT_SYNC", message = "Failed to process outbox item ${item.action}: ${e.message}")
             ProcessOutcome(success = false, permanentFailure = false)

@@ -15,6 +15,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -121,6 +124,7 @@ class RemoteSyncDataSourceImpl(
             response.ensureSuccessOrThrowUnauthorized()
             response.body<ApiResponse<EpicDto>>().data
         } catch (e: Exception) {
+            if (e is CancellationException && !currentCoroutineContext().isActive) throw e
             if (e is UnauthorizedException) throw e
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "getEpicById failed: ${e.message}")
             null
@@ -135,6 +139,7 @@ class RemoteSyncDataSourceImpl(
             response.ensureSuccessOrThrowUnauthorized()
             response.body<ApiResponse<EpicDto>>().data
         } catch (e: Exception) {
+            if (e is CancellationException && !currentCoroutineContext().isActive) throw e
             if (e is UnauthorizedException) throw e
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "getEpicByInviteCode failed: ${e.message}")
             null
@@ -174,6 +179,7 @@ class RemoteSyncDataSourceImpl(
             response.ensureSuccessOrThrowUnauthorized()
             response.body<ApiResponse<EpicDto>>().data
         } catch (e: Exception) {
+            if (e is CancellationException && !currentCoroutineContext().isActive) throw e
             if (e is UnauthorizedException) throw e
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "joinEpic failed: ${e.message}")
             null
@@ -210,6 +216,7 @@ class RemoteSyncDataSourceImpl(
             response.ensureSuccessOrThrowUnauthorized()
             response.body<ApiResponse<List<TransactionDto>>>().data ?: emptyList()
         } catch (e: Exception) {
+            if (e is CancellationException && !currentCoroutineContext().isActive) throw e
             if (e is UnauthorizedException) throw e
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "getTransactions failed: ${e.message}")
             emptyList()
@@ -234,6 +241,7 @@ class RemoteSyncDataSourceImpl(
             response.ensureSuccessOrThrowUnauthorized()
             response.body<ApiResponse<TransactionDto>>().data ?: tx
         } catch (e: Exception) {
+            if (e is CancellationException && !currentCoroutineContext().isActive) throw e
             if (e is UnauthorizedException) throw e
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "updateTransaction failed: ${e.message}")
             tx
@@ -248,6 +256,7 @@ class RemoteSyncDataSourceImpl(
             response.ensureSuccessOrThrowUnauthorized()
             response.body<ApiResponse<Boolean>>().data ?: false
         } catch (e: Exception) {
+            if (e is CancellationException && !currentCoroutineContext().isActive) throw e
             if (e is UnauthorizedException) throw e
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "deleteTransaction failed: ${e.message}")
             false
@@ -265,6 +274,7 @@ class RemoteSyncDataSourceImpl(
             response.ensureSuccessOrThrowUnauthorized()
             response.body<ApiResponse<List<ActivityDto>>>().data ?: emptyList()
         } catch (e: Exception) {
+            if (e is CancellationException && !currentCoroutineContext().isActive) throw e
             if (e is UnauthorizedException) throw e
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "getActivities failed: ${e.message}")
             emptyList()
