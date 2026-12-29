@@ -93,7 +93,11 @@ data class AddExpenseScreen(
                     isAiScanningReceipt = false
                     aiBannerMessage = "Extracting text with on-device ML Kit..."
                     coroutineScope.launch {
-                        val ocrText = receiptTextExtractor.extractText(uri)
+                        val ocrText = try {
+                            receiptTextExtractor.extractText(uri)
+                        } catch (_: Throwable) {
+                            ""
+                        }
                         aiBannerMessage = if (ocrText.isNotBlank()) {
                             "Parsing receipt details..."
                         } else {

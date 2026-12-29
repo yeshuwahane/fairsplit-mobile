@@ -2,9 +2,11 @@ package com.cybernerd404.fairsplit.presentation.expense.add
 
 import cafe.adriel.voyager.core.model.ScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
+import com.cybernerd404.fairsplit.data.local.MockDataProvider
 import com.cybernerd404.fairsplit.data.utils.DataResource
 import com.cybernerd404.fairsplit.domain.model.*
 import com.cybernerd404.fairsplit.domain.usecase.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -78,6 +80,25 @@ class AddExpenseViewModel(
     }
 
     private fun loadData() {
+        // Seed synchronously from local cache first so scan/voice member lists are ready immediately
+        if (!isEditMode) {
+            val cachedEpics = MockDataProvider.allEpics.toList()
+            if (cachedEpics.isNotEmpty()) {
+                _epics.value = cachedEpics
+                val initial = if (initialEpicId != null) {
+                    val resolved = MockDataProvider.resolveEpicId(initialEpicId)
+                    cachedEpics.firstOrNull { it.id == resolved || it.id == initialEpicId } ?: cachedEpics.firstOrNull()
+                } else {
+                    cachedEpics.firstOrNull()
+                }
+                if (initial != null && _selectedEpic.value == null) {
+                    _selectedEpic.value = initial
+                    _selectedPayer.value = initial.members.firstOrNull { it.isCurrentUser } ?: initial.members.firstOrNull()
+                    _selectedParticipantIds.value = initial.members.map { it.id }.toSet()
+                }
+            }
+        }
+
         screenModelScope.launch {
             val epicsResult = getEpicsUseCase()
             val list = epicsResult.data ?: emptyList()
@@ -213,66 +234,77 @@ class AddExpenseViewModel(
 
         screenModelScope.launch {
             _aiParseState.value = DataResource.loading()
-            val result = parseExpenseWithAiUseCase(
-                rawText = rawText,
-                sourceType = sourceType,
-                promptText = promptText,
-                imageBase64 = imageBase64,
-                mimeType = mimeType,
-                memberNames = memberNames
-            )
-            _aiParseState.value = result
+            try {
+                val result = parseExpenseWithAiUseCase(
+                    rawText = rawText,
+                    sourceType = sourceType,
+                    promptText = promptText,
+                    imageBase64 = imageBase64,
+                    mimeType = mimeType,
+                    memberNames = memberNames
+                )
+                _aiParseState.value = result
 
-            if (result.isSuccess() && result.data != null) {
-                val data = result.data!!
-                if (data.description.isNotBlank()) {
-                    _expenseName.value = data.description
-                }
-                if (data.totalAmountPaise > 0L) {
-                    val whole = data.totalAmountPaise / 100L
-                    val paise = data.totalAmountPaise % 100L
-                    _amountText.value = if (paise == 0L) {
-                        whole.toString()
-                    } else {
-                        val frac = paise.toString().padStart(2, '0').trimEnd('0')
-                        "$whole.$frac"
+                if (result.isSuccess() && result.data != null) {
+                    val data = result.data!!
+                    if (data.description.isNotBlank()) {
+                        _expenseName.value = data.description
                     }
-                } else if (data.totalAmount > 0.0) {
-                    _amountText.value = if (data.totalAmount % 1.0 == 0.0) {
-                        data.totalAmount.toLong().toString()
-                    } else {
-                        data.totalAmount.toString()
-                    }
-                }
-                if (!data.paidByName.isNullOrBlank() && epic != null) {
-                    val matchingPayer = epic.members.firstOrNull {
-                        it.name.equals(data.paidByName, ignoreCase = true) ||
-                        it.name.contains(data.paidByName, ignoreCase = true) ||
-                        data.paidByName.contains(it.name, ignoreCase = true)
-                    }
-                    if (matchingPayer != null) {
-                        _selectedPayer.value = matchingPayer
-                    }
-                }
-                if (data.splits.isNotEmpty() && epic != null) {
-                    val matchedIds = mutableSetOf<String>()
-                    data.splits.forEach { split ->
-                        val matchingMember = epic.members.firstOrNull {
-                            it.name.equals(split.memberName, ignoreCase = true) ||
-                            it.name.contains(split.memberName, ignoreCase = true) ||
-                            split.memberName.contains(it.name, ignoreCase = true)
+                    if (data.totalAmountPaise > 0L) {
+                        val whole = data.totalAmountPaise / 100L
+                        val paise = data.totalAmountPaise % 100L
+                        _amountText.value = if (paise == 0L) {
+                            whole.toString()
+                        } else {
+                            val frac = paise.toString().padStart(2, '0').trimEnd('0')
+                            "$whole.$frac"
                         }
-                        if (matchingMember != null) {
-                            matchedIds.add(matchingMember.id)
+                    } else if (data.totalAmount > 0.0) {
+                        _amountText.value = if (data.totalAmount % 1.0 == 0.0) {
+                            data.totalAmount.toLong().toString()
+                        } else {
+                            data.totalAmount.toString()
                         }
                     }
-                    if (matchedIds.isNotEmpty()) {
-                        _selectedParticipantIds.value = matchedIds
+                    if (!data.paidByName.isNullOrBlank() && epic != null) {
+                        val matchingPayer = epic.members.firstOrNull {
+                            it.name.equals(data.paidByName, ignoreCase = true) ||
+                            it.name.contains(data.paidByName, ignoreCase = true) ||
+                            data.paidByName.contains(it.name, ignoreCase = true)
+                        }
+                        if (matchingPayer != null) {
+                            _selectedPayer.value = matchingPayer
+                        }
                     }
+                    if (data.splits.isNotEmpty() && epic != null) {
+                        val matchedIds = mutableSetOf<String>()
+                        data.splits.forEach { split ->
+                            val matchingMember = epic.members.firstOrNull {
+                                it.name.equals(split.memberName, ignoreCase = true) ||
+                                it.name.contains(split.memberName, ignoreCase = true) ||
+                                split.memberName.contains(it.name, ignoreCase = true)
+                            }
+                            if (matchingMember != null) {
+                                matchedIds.add(matchingMember.id)
+                            }
+                        }
+                        if (matchedIds.isNotEmpty()) {
+                            _selectedParticipantIds.value = matchedIds
+                        }
+                    }
+                    onSuccess?.invoke(data)
+                } else if (result.isError()) {
+                    onError?.invoke(result.error?.message ?: "AI Parsing failed")
                 }
-                onSuccess?.invoke(data)
-            } else if (result.isError()) {
-                onError?.invoke(result.error?.message ?: "AI Parsing failed")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _aiParseState.value = DataResource.error(t)
+                onError?.invoke(t.message ?: "AI Parsing failed")
+            } finally {
+                if (_aiParseState.value.isLoading()) {
+                    _aiParseState.value = DataResource.initial()
+                }
             }
         }
     }

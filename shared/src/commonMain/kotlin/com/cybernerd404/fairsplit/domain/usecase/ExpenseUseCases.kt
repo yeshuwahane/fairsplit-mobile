@@ -101,6 +101,7 @@ class ParseExpenseWithAiUseCase(
         // 2. If Cloud AI fails or is offline, try on-device LLM (Qwen 0.5B via MediaPipe)
         val fallbackText = rawText ?: promptText
         if (!fallbackText.isNullOrBlank()) {
+            var localLlmFailure: Throwable? = null
             if (localExpenseLlmEngine?.modelState?.value is com.cybernerd404.fairsplit.domain.ai.LocalModelState.Ready) {
                 val llmResult = try {
                     localExpenseLlmEngine.parseExpenseOffline(
@@ -114,17 +115,24 @@ class ParseExpenseWithAiUseCase(
                 if (llmResult.isSuccess) {
                     val verified = enforcePaiseSumConservation(llmResult.getOrThrow(), memberNames)
                     return DataResource.success(verified)
+                } else {
+                    localLlmFailure = llmResult.exceptionOrNull()
                 }
             }
 
-            // 3. Fallback to lightweight regex heuristic parser
+            // 3. Fallback to lightweight regex heuristic parser when no offline LLM succeeded
             val offlineResult = com.cybernerd404.fairsplit.domain.ai.OfflineReceiptHeuristicParser.parse(
                 rawText = fallbackText,
                 sourceType = sourceType,
                 memberNames = memberNames
             )
-            val verified = enforcePaiseSumConservation(offlineResult, memberNames)
-            return DataResource.success(verified)
+            if (offlineResult.totalAmountPaise > 0L) {
+                val verified = enforcePaiseSumConservation(offlineResult, memberNames)
+                return DataResource.success(verified)
+            }
+            if (localLlmFailure != null) {
+                return DataResource.error(localLlmFailure)
+            }
         }
 
         return cloudResult
