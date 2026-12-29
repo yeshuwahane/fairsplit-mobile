@@ -16,8 +16,11 @@ import com.cybernerd404.fairsplit.data.utils.safeApiCall
 import com.cybernerd404.fairsplit.domain.engine.ExpenseCalculationEngine
 import com.cybernerd404.fairsplit.domain.model.*
 import com.cybernerd404.fairsplit.domain.repository.EpicRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -49,15 +52,13 @@ class EpicRepositoryImpl(
                 val rDomainList = remoteEpics.map { it.toDomain() }
 
                 // Non-destructive upsert:
-                // Preserve local epics that are pending creation or pending update
-                val pendingEpics = MockDataProvider.allEpics.filter {
+                // Preserve local pending epics FIRST so newly created groups stay at the top
+                val pendingEpics = MockDataProvider.allEpics.toList().filter {
                     it.syncStatus != SyncStatus.SYNCED
                 }
 
-                val mergedMap = mutableMapOf<String, Epic>()
-                // Server items first
-                rDomainList.forEach { mergedMap[it.id] = it }
-                // Overlay local pending items (matching by ID or inviteCode to prevent duplicates)
+                val mergedMap = linkedMapOf<String, Epic>()
+                // Pending local items stay pinned at the front
                 pendingEpics.forEach { localPending ->
                     val matchingServer = rDomainList.firstOrNull {
                         it.id == localPending.id ||
@@ -67,6 +68,12 @@ class EpicRepositoryImpl(
                         mergedMap[matchingServer.id] = localPending.copy(id = matchingServer.id)
                     } else {
                         mergedMap[localPending.id] = localPending
+                    }
+                }
+                // Merge synced server items after pending items
+                rDomainList.forEach { serverEpic ->
+                    if (!mergedMap.containsKey(serverEpic.id)) {
+                        mergedMap[serverEpic.id] = serverEpic
                     }
                 }
 
@@ -193,7 +200,7 @@ class EpicRepositoryImpl(
             syncStatus = SyncStatus.PENDING_CREATE
         )
 
-        // 1. Write to local in-memory and disk database FIRST
+        // 1. Insert into in-memory store & emit reactive Flow immediately (zero UI delay)
         MockDataProvider.expensesByEpicId[draftEpic.id] = mutableListOf()
         val existingIndex = MockDataProvider.allEpics.indexOfFirst { it.id == draftEpic.id }
         if (existingIndex >= 0) {
@@ -202,24 +209,28 @@ class EpicRepositoryImpl(
             MockDataProvider.allEpics.add(0, draftEpic)
         }
         MockDataProvider.recalculateGlobalSummary()
-        MockDataProvider.persistToLocalDatabase()
-        LocalDatabase.addRecentPeers(draftEpic.members)
+        MockDataProvider.emitReactiveFlows()
 
-        // 2. Enqueue into persistent Outbox queue
-        val outboxItem = SyncOutboxItem(
-            id = "outbox_epic_${draftEpic.id}_${currentTimeMillis()}",
-            action = OutboxAction.CREATE_EPIC,
-            targetId = draftEpic.id,
-            epicId = draftEpic.id,
-            payloadJson = json.encodeToString(draftEpic.toDto()),
-            timestamp = currentTimeMillis()
-        )
-        LocalDatabase.enqueueOutboxItem(outboxItem)
+        // 2. Persist snapshot + persistent Outbox item off Main thread on Dispatchers.IO
+        withContext(Dispatchers.IO) {
+            val outboxItem = SyncOutboxItem(
+                id = "outbox_epic_${draftEpic.id}_${currentTimeMillis()}",
+                action = OutboxAction.CREATE_EPIC,
+                targetId = draftEpic.id,
+                epicId = draftEpic.id,
+                payloadJson = json.encodeToString(draftEpic.toDto()),
+                timestamp = currentTimeMillis()
+            )
+            LocalDatabase.enqueueOutboxItem(outboxItem)
+            LocalDatabase.addRecentPeers(draftEpic.members)
+            MockDataProvider.persistNewEpicToDisk(draftEpic.id)
+        }
+        MockDataProvider.emitReactiveFlows()
 
-        // 3. Trigger asynchronous sync non-blockingly
+        // 3. Trigger asynchronous background sync non-blockingly
         outboxSyncManager?.triggerSync()
 
-        // 4. Return success immediately so the UI navigates to the group without delay
+        // 4. Return success immediately so the UI pops back to Home without waiting for Render
         draftEpic
     }
 

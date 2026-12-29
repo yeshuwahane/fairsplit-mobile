@@ -35,6 +35,13 @@ object MockDataProvider {
     private val _epicsFlow = MutableStateFlow<List<Epic>>(emptyList())
     val epicsFlow = _epicsFlow.asStateFlow()
 
+    // Reactive StateFlow for Expenses mapped by Epic ID
+    private val _expensesByEpicFlow = MutableStateFlow<Map<String, List<Expense>>>(emptyMap())
+    val expensesByEpicFlow = _expensesByEpicFlow.asStateFlow()
+
+    private fun snapshotExpensesMap(): Map<String, List<Expense>> =
+        expensesByEpicId.mapValues { it.value.toList() }
+
     // Live transactions list
     val allTransactions = mutableListOf<Transaction>()
 
@@ -67,16 +74,39 @@ object MockDataProvider {
         initializeData()
     }
 
+    fun emitReactiveFlows() {
+        _epicsFlow.value = allEpics.toList()
+        _expensesByEpicFlow.value = snapshotExpensesMap()
+    }
+
+    fun persistNewEpicToDisk(epicId: String) {
+        try {
+            val epicsSnapshot = allEpics.toList()
+            val epicExpenses = expensesByEpicId[epicId]?.toList() ?: emptyList()
+            LocalDatabase.saveEpics(epicsSnapshot)
+            LocalDatabase.saveExpensesForEpic(epicId, epicExpenses)
+            LocalDatabase.saveUserProfile(currentUserProfile)
+            LocalDatabase.markDatabaseInitialized()
+        } catch (e: Exception) {
+            io.github.aakira.napier.Napier.w("Persist epic error: ${e.message}")
+        }
+    }
+
     fun persistToLocalDatabase() {
         try {
-            LocalDatabase.saveEpics(allEpics)
-            LocalDatabase.saveAllExpenses(expensesByEpicId)
-            LocalDatabase.saveTransactions(allTransactions)
-            LocalDatabase.saveActivities(allActivities)
+            val epicsSnapshot = allEpics.toList()
+            val expensesSnapshot = snapshotExpensesMap()
+            val transactionsSnapshot = allTransactions.toList()
+            val activitiesSnapshot = allActivities.toList()
+            _epicsFlow.value = epicsSnapshot
+            _expensesByEpicFlow.value = expensesSnapshot
+            LocalDatabase.saveEpics(epicsSnapshot)
+            LocalDatabase.saveAllExpenses(expensesSnapshot)
+            LocalDatabase.saveTransactions(transactionsSnapshot)
+            LocalDatabase.saveActivities(activitiesSnapshot)
             LocalDatabase.saveUserProfile(currentUserProfile)
             LocalDatabase.saveUserPreferences(currentUserPreferences)
             LocalDatabase.markDatabaseInitialized()
-            _epicsFlow.value = allEpics.toList()
         } catch (e: Exception) {
             io.github.aakira.napier.Napier.w("Persist state error: ${e.message}")
         }
@@ -191,6 +221,8 @@ object MockDataProvider {
 
         recalculateGlobalSummary()
         _epicsFlow.value = allEpics.toList()
+        _expensesByEpicFlow.value = snapshotExpensesMap()
+        LocalDatabase.getOutboxItems()
     }
 
     fun logActivity(
@@ -266,5 +298,6 @@ object MockDataProvider {
         )
         LocalDatabase.clearAllData()
         _epicsFlow.value = emptyList()
+        _expensesByEpicFlow.value = emptyMap()
     }
 }

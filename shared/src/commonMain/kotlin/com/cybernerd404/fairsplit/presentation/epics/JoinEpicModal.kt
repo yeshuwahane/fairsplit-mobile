@@ -53,6 +53,14 @@ fun JoinEpicModal(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var scanAttemptCounter by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            showQrScanner = false
+            isLoading = false
+        }
+    }
 
     // Helper: look up an epic by code
     fun lookupCode(code: String) {
@@ -85,13 +93,15 @@ fun JoinEpicModal(
 
     // Full-screen QR scanner overlay (shown before dialog)
     if (showQrScanner) {
-        QrScannerScreen(
-            onCodeScanned = { scannedValue ->
-                showQrScanner = false
-                lookupCode(scannedValue)
-            },
-            onDismiss = { showQrScanner = false }
-        )
+        key(scanAttemptCounter) {
+            QrScannerScreen(
+                onCodeScanned = { scannedValue ->
+                    showQrScanner = false
+                    lookupCode(scannedValue)
+                },
+                onDismiss = { showQrScanner = false }
+            )
+        }
         return
     }
 
@@ -407,6 +417,9 @@ fun JoinEpicModal(
                         onClick = {
                             focusManager.clearFocus()
                             keyboardController?.hide()
+                            errorMessage = null
+                            isLoading = false
+                            scanAttemptCounter++
                             showQrScanner = true
                         },
                         modifier = Modifier

@@ -10,6 +10,7 @@ import com.cybernerd404.fairsplit.data.repository.EpicRepositoryImpl
 import com.cybernerd404.fairsplit.data.repository.ExpenseRepositoryImpl
 import com.cybernerd404.fairsplit.data.utils.generateUuidV4
 import com.cybernerd404.fairsplit.domain.model.*
+import com.cybernerd404.fairsplit.presentation.components.SyncVisualState
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
@@ -466,5 +467,51 @@ class OfflineFirstOutboxSyncTest {
         val uploadIdx = fakeRemote.callLog.indexOf("UPLOAD_IMAGE:receipts/offline_bill.jpg")
         val expenseIdx = fakeRemote.callLog.indexOfFirst { it.startsWith("CREATE_EXPENSE:") }
         assertTrue(uploadIdx >= 0 && expenseIdx > uploadIdx)
+    }
+
+    @Test
+    fun repeatedSyncFailures_markFailedAndSyncNowRecoversCleanly() = runTest {
+        fakeRemote.isOffline = true
+        val epic = epicRepository.createEpic("Hampi Trip", listOf("Yash", "Dev")).data!!
+        val payer = epic.members.first { it.isCurrentUser }
+        val peer = epic.members.first { !it.isCurrentUser }
+        val settlementRes = expenseRepository.recordSettlement(
+            epicId = epic.id,
+            payerId = payer.id,
+            receiverId = peer.id,
+            amount = 300.0,
+            note = "UPI test"
+        )
+        assertNotNull(settlementRes.data)
+
+        val localSettlement = MockDataProvider.expensesByEpicId[epic.id]?.firstOrNull { it.isSettlement }
+        assertNotNull(localSettlement)
+        assertEquals(SyncStatus.PENDING_CREATE, localSettlement.syncStatus)
+        assertEquals(SyncVisualState.PENDING, outboxSyncManager.cardSyncStates.value[epic.id])
+        assertEquals(SyncVisualState.PENDING, outboxSyncManager.cardSyncStates.value[localSettlement.id])
+
+        // Fail 3 consecutive flush attempts -> marks epic FAILED & updates OutboxSyncUiState
+        repeat(3) {
+            outboxSyncManager.flushOutbox()
+        }
+        val failedEpic = MockDataProvider.allEpics.first { it.id == epic.id }
+        assertEquals(SyncStatus.FAILED, failedEpic.syncStatus)
+        assertEquals(SyncVisualState.FAILED, outboxSyncManager.cardSyncStates.value[epic.id])
+        assertTrue(outboxSyncManager.syncState.value.failedCount >= 1)
+        assertTrue(outboxSyncManager.syncState.value.pendingCount >= 1)
+
+        // Network returns and user taps Retry ("syncNowAndAwait") -> flushes immediately
+        fakeRemote.isOffline = false
+        outboxSyncManager.syncNowAndAwait()
+
+        assertTrue(LocalDatabase.getOutboxItems().isEmpty())
+        assertEquals(0, outboxSyncManager.syncState.value.failedCount)
+        assertEquals(0, outboxSyncManager.syncState.value.pendingCount)
+        val syncedEpic = MockDataProvider.allEpics.first()
+        assertEquals(SyncStatus.SYNCED, syncedEpic.syncStatus)
+        assertEquals(SyncVisualState.SYNCED_FLASH, outboxSyncManager.cardSyncStates.value[syncedEpic.id])
+        val syncedSettlement = MockDataProvider.expensesByEpicId[syncedEpic.id]?.firstOrNull { it.isSettlement }
+        assertEquals(SyncStatus.SYNCED, syncedSettlement?.syncStatus)
+        assertEquals(SyncVisualState.SYNCED_FLASH, outboxSyncManager.cardSyncStates.value[syncedSettlement?.id])
     }
 }

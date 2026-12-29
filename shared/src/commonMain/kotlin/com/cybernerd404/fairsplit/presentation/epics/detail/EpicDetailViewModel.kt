@@ -3,7 +3,10 @@ package com.cybernerd404.fairsplit.presentation.epics.detail
 import cafe.adriel.voyager.core.model.ScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
 import com.cybernerd404.fairsplit.data.local.MockDataProvider
+import com.cybernerd404.fairsplit.data.sync.OutboxSyncManager
+import com.cybernerd404.fairsplit.data.sync.OutboxSyncUiState
 import com.cybernerd404.fairsplit.data.utils.DataResource
+import com.cybernerd404.fairsplit.presentation.components.SyncVisualState
 import com.cybernerd404.fairsplit.data.utils.isValidUuid
 import com.cybernerd404.fairsplit.domain.model.Epic
 import com.cybernerd404.fairsplit.domain.model.Expense
@@ -11,7 +14,9 @@ import com.cybernerd404.fairsplit.domain.model.Member
 import com.cybernerd404.fairsplit.domain.model.SyncStatus
 import com.cybernerd404.fairsplit.domain.usecase.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -35,7 +40,8 @@ class EpicDetailViewModel(
     private val getEpicActivitiesUseCase: GetEpicActivitiesUseCase,
     private val getTransactionsUseCase: GetTransactionsUseCase? = null,
     private val realtimeDataSource: RealtimeDataSource? = null,
-    private val deleteEpicUseCase: com.cybernerd404.fairsplit.domain.usecase.DeleteEpicUseCase? = null
+    private val deleteEpicUseCase: com.cybernerd404.fairsplit.domain.usecase.DeleteEpicUseCase? = null,
+    private val outboxSyncManager: OutboxSyncManager? = null
 ) : ScreenModel {
 
     private val _epicState = MutableStateFlow<DataResource<Epic>>(DataResource.loading())
@@ -53,9 +59,58 @@ class EpicDetailViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing = _isRefreshing.asStateFlow()
 
+    val syncState: StateFlow<OutboxSyncUiState> =
+        outboxSyncManager?.syncState ?: MutableStateFlow(OutboxSyncUiState())
+
+    val cardSyncStates: StateFlow<Map<String, SyncVisualState>> =
+        outboxSyncManager?.cardSyncStates ?: MutableStateFlow(emptyMap())
+
     init {
+        seedFromLocalCache()
+        observeLocalState()
         loadData()
         startRealtimeSubscription()
+    }
+
+    fun retrySyncNow() {
+        outboxSyncManager?.syncNow()
+    }
+
+    private fun seedFromLocalCache() {
+        val currentId = resolvedEpicId()
+        val cachedEpic = MockDataProvider.allEpics.firstOrNull { it.id == currentId || it.id == epicId }
+        if (cachedEpic != null) {
+            _epicState.value = DataResource.success(cachedEpic)
+            val cachedExpenses = MockDataProvider.expensesByEpicId[cachedEpic.id] ?: emptyList()
+            _expensesState.value = DataResource.success(cachedExpenses)
+            val cachedActivities = MockDataProvider.allActivities.filter { it.epicId == cachedEpic.id || it.epicId == epicId }
+            if (cachedActivities.isNotEmpty()) {
+                _activitiesState.value = DataResource.success(cachedActivities)
+            }
+        }
+    }
+
+    private fun observeLocalState() {
+        screenModelScope.launch {
+            combine(
+                MockDataProvider.epicsFlow,
+                MockDataProvider.expensesByEpicFlow
+            ) { epics, expensesMap ->
+                epics to expensesMap
+            }.collect { (epics, expensesMap) ->
+                val currentId = resolvedEpicId()
+                val foundEpic = epics.firstOrNull { it.id == currentId || it.id == epicId }
+                if (foundEpic != null) {
+                    _epicState.value = DataResource.success(foundEpic)
+                    val list = expensesMap[foundEpic.id] ?: expensesMap[currentId] ?: emptyList()
+                    _expensesState.value = DataResource.success(list)
+                    val localActs = MockDataProvider.allActivities.filter { it.epicId == foundEpic.id || it.epicId == epicId }
+                    if (localActs.isNotEmpty() || _activitiesState.value.data != null) {
+                        _activitiesState.value = DataResource.success(localActs)
+                    }
+                }
+            }
+        }
     }
 
     private var pendingRefreshExpenses = false
@@ -74,12 +129,12 @@ class EpicDetailViewModel(
         realtimeJob = screenModelScope.launch {
             var targetId = resolvedEpicId()
             val localEpic = MockDataProvider.allEpics.firstOrNull { it.id == targetId }
-            if (!isValidUuid(targetId) || localEpic?.syncStatus == SyncStatus.PENDING_CREATE) {
+            if (!isValidUuid(targetId) || localEpic?.syncStatus != SyncStatus.SYNCED) {
                 // Wait until outbox finishes creating the epic on the server & remaps/syncs its UUID
                 val syncedList = MockDataProvider.epicsFlow.first { epics ->
                     val currentId = resolvedEpicId()
                     val found = epics.firstOrNull { it.id == currentId }
-                    found != null && found.syncStatus != SyncStatus.PENDING_CREATE && isValidUuid(found.id)
+                    found != null && found.syncStatus == SyncStatus.SYNCED && isValidUuid(found.id)
                 }
                 val currentId = resolvedEpicId()
                 targetId = syncedList.firstOrNull { it.id == currentId }?.id ?: currentId
@@ -204,6 +259,7 @@ class EpicDetailViewModel(
         val targetId = MockDataProvider.resolveEpicId(id)
         screenModelScope.launch {
             _isRefreshing.value = true
+            outboxSyncManager?.triggerSync()
             val epicResult = getEpicDetailUseCase(targetId)
             if (epicResult.isSuccess() && epicResult.data != null) {
                 _epicState.value = epicResult
@@ -230,18 +286,24 @@ class EpicDetailViewModel(
     fun loadData(id: String = resolvedEpicId()) {
         val targetId = MockDataProvider.resolveEpicId(id)
         screenModelScope.launch {
-            _epicState.value = DataResource.loading()
-            _expensesState.value = DataResource.loading()
-            _activitiesState.value = DataResource.loading()
+            if (_epicState.value.data == null) _epicState.value = DataResource.loading()
+            if (_expensesState.value.data == null) _expensesState.value = DataResource.loading()
+            if (_activitiesState.value.data == null) _activitiesState.value = DataResource.loading()
 
             val epicResult = getEpicDetailUseCase(targetId)
-            _epicState.value = epicResult
+            if (epicResult.isSuccess() || _epicState.value.data == null) {
+                _epicState.value = epicResult
+            }
 
             val expensesResult = getExpensesForEpicUseCase(targetId)
-            _expensesState.value = expensesResult
+            if (expensesResult.isSuccess() || _expensesState.value.data == null) {
+                _expensesState.value = expensesResult
+            }
 
             val activitiesResult = getEpicActivitiesUseCase(targetId)
-            _activitiesState.value = activitiesResult
+            if (activitiesResult.isSuccess() || _activitiesState.value.data == null) {
+                _activitiesState.value = activitiesResult
+            }
             getTransactionsUseCase?.invoke()
         }
     }
@@ -304,7 +366,7 @@ class EpicDetailViewModel(
             )
             if (result.isSuccess()) {
                 getTransactionsUseCase?.invoke()
-                loadData()
+                refreshSilently()
             }
         }
     }

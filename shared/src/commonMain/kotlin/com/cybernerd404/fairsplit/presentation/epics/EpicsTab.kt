@@ -1,5 +1,7 @@
 package com.cybernerd404.fairsplit.presentation.epics
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,10 +33,14 @@ import cafe.adriel.voyager.navigator.tab.Tab
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import com.cybernerd404.fairsplit.domain.model.Epic
 import com.cybernerd404.fairsplit.domain.model.EpicStatus
-import com.cybernerd404.fairsplit.domain.model.SyncStatus
 import com.cybernerd404.fairsplit.presentation.components.AppBackground
 import com.cybernerd404.fairsplit.presentation.components.EmptyState
+import com.cybernerd404.fairsplit.presentation.components.EpicSyncSkeletonPlaceholder
 import com.cybernerd404.fairsplit.presentation.components.ErrorState
+import com.cybernerd404.fairsplit.presentation.components.SyncCardCornerAction
+import com.cybernerd404.fairsplit.presentation.components.SyncVisualState
+import com.cybernerd404.fairsplit.presentation.components.syncCardAnimation
+import com.cybernerd404.fairsplit.presentation.components.toSyncVisualState
 import com.cybernerd404.fairsplit.presentation.epics.create.CreateEpicScreen
 import com.cybernerd404.fairsplit.presentation.epics.detail.EpicDetailScreen
 import com.cybernerd404.fairsplit.theme.FairSplitColors
@@ -56,6 +62,7 @@ object EpicsTab : Tab {
         val epicsState by viewModel.epicsState.collectAsState()
         val selectedStatus by viewModel.selectedStatus.collectAsState()
         val isRefreshing by viewModel.isRefreshing.collectAsState()
+        val cardSyncStates by viewModel.cardSyncStates.collectAsState()
         val navigator = LocalNavigator.currentOrThrow.parent ?: LocalNavigator.currentOrThrow
 
         val pullRefreshState = rememberPullRefreshState(
@@ -205,12 +212,19 @@ object EpicsTab : Tab {
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                                 contentPadding = PaddingValues(bottom = 90.dp)
                             ) {
-                                items(epics, key = { it.id }) { epic ->
+                                items(
+                                    items = epics.distinctBy { it.inviteCode.ifBlank { it.id }.lowercase() },
+                                    key = { it.inviteCode.ifBlank { it.id }.lowercase() }
+                                ) { epic ->
+                                    val epicSyncState = cardSyncStates[epic.id] ?: epic.syncStatus.toSyncVisualState()
                                     EpicFullCard(
                                         epic = epic,
+                                        syncVisualState = epicSyncState,
                                         onClick = {
                                             navigator.push(EpicDetailScreen(epicId = epic.id))
-                                        }
+                                        },
+                                        onRetrySyncClick = { viewModel.retrySyncNow() },
+                                        modifier = Modifier.animateItem()
                                     )
                                 }
                         }
@@ -258,7 +272,10 @@ private fun EpicStatusTabItem(
 @Composable
 private fun EpicFullCard(
     epic: Epic,
-    onClick: () -> Unit
+    syncVisualState: SyncVisualState = epic.syncStatus.toSyncVisualState(),
+    onClick: () -> Unit,
+    onRetrySyncClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val isOwe = epic.yourBalance < -0.01
     val isGet = epic.yourBalance > 0.01
@@ -276,60 +293,57 @@ private fun EpicFullCard(
         else -> "Settled"
     }
 
+    val cardShape = RoundedCornerShape(20.dp)
+    val isPendingSkeleton = syncVisualState == SyncVisualState.PENDING || syncVisualState == SyncVisualState.SYNCING
+
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, cardShape)
+            .clip(cardShape)
+            .syncCardAnimation(state = syncVisualState, shape = cardShape)
             .clickable { onClick() },
-        shape = RoundedCornerShape(20.dp),
+        shape = cardShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
+        Crossfade(
+            targetState = isPendingSkeleton,
+            animationSpec = tween(durationMillis = 250),
+            label = "epic_full_skeleton_crossfade"
+        ) { showSkeleton ->
+            if (showSkeleton) {
+                EpicSyncSkeletonPlaceholder(
+                    epicName = epic.name,
+                    memberCount = epic.memberCount,
+                    contentPadding = 18.dp,
+                    titleFontSize = 17.sp,
+                    primaryBarHeight = 16.dp
+                )
+            } else {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = epic.name.uppercase(),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (epic.syncStatus != SyncStatus.SYNCED) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(FairSplitColors.AccentAmber.copy(alpha = 0.15f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Sync,
-                                contentDescription = "Pending sync",
-                                tint = FairSplitColors.AccentAmber,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "Pending sync",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = FairSplitColors.AccentAmber
-                            )
-                        }
-                    }
-                }
-                Icon(
-                    imageVector = Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(
+                    text = epic.name.uppercase(),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                SyncCardCornerAction(
+                    syncState = syncVisualState,
+                    onRetrySyncClick = onRetrySyncClick
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -395,6 +409,8 @@ private fun EpicFullCard(
                         color = balanceColor
                     )
                 }
+            }
+        }
             }
         }
     }

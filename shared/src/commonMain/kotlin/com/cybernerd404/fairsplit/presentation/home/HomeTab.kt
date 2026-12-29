@@ -1,5 +1,7 @@
 package com.cybernerd404.fairsplit.presentation.home
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,7 +35,6 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.Tab
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import com.cybernerd404.fairsplit.domain.model.Epic
-import com.cybernerd404.fairsplit.domain.model.SyncStatus
 import com.cybernerd404.fairsplit.domain.model.UserProfile
 import com.cybernerd404.fairsplit.presentation.components.*
 import com.cybernerd404.fairsplit.presentation.epics.detail.EpicDetailScreen
@@ -56,6 +57,8 @@ object HomeTab : Tab {
         val viewModel = getScreenModel<HomeViewModel>()
         val overviewState by viewModel.overviewState.collectAsState()
         val isRefreshing by viewModel.isRefreshing.collectAsState()
+        val syncState by viewModel.syncState.collectAsState()
+        val cardSyncStates by viewModel.cardSyncStates.collectAsState()
         val navigator = LocalNavigator.currentOrThrow.parent ?: LocalNavigator.currentOrThrow
 
         val pullRefreshState = rememberPullRefreshState(
@@ -70,6 +73,55 @@ object HomeTab : Tab {
         val listState = rememberLazyListState()
 
         var showJoinModal by remember { mutableStateOf(false) }
+        var showUpiPromptDialog by remember { mutableStateOf(false) }
+        var showEditProfileModal by remember { mutableStateOf(false) }
+
+        val currentUser = overviewState.data?.userProfile
+        LaunchedEffect(overviewState, currentUser?.upiId, showEditProfileModal) {
+            if (overviewState.isSuccess() &&
+                currentUser != null &&
+                com.cybernerd404.fairsplit.data.local.LocalDatabase.isLoggedIn() &&
+                currentUser.upiId.isBlank() &&
+                !com.cybernerd404.fairsplit.data.local.LocalDatabase.getDismissUpiPrompt() &&
+                !com.cybernerd404.fairsplit.data.local.SessionManager.upiPromptShownThisSession &&
+                !showEditProfileModal
+            ) {
+                showUpiPromptDialog = true
+            } else if (currentUser != null && currentUser.upiId.isNotBlank()) {
+                showUpiPromptDialog = false
+            }
+        }
+
+        if (showUpiPromptDialog) {
+            com.cybernerd404.fairsplit.presentation.components.UpiSetupPromptDialog(
+                onSetupClick = {
+                    com.cybernerd404.fairsplit.data.local.SessionManager.upiPromptShownThisSession = true
+                    showUpiPromptDialog = false
+                    showEditProfileModal = true
+                },
+                onCancelClick = {
+                    com.cybernerd404.fairsplit.data.local.SessionManager.upiPromptShownThisSession = true
+                    showUpiPromptDialog = false
+                },
+                onNeverRemindClick = {
+                    com.cybernerd404.fairsplit.data.local.LocalDatabase.setDismissUpiPrompt(true)
+                    com.cybernerd404.fairsplit.data.local.SessionManager.upiPromptShownThisSession = true
+                    showUpiPromptDialog = false
+                }
+            )
+        }
+
+        if (showEditProfileModal && currentUser != null) {
+            com.cybernerd404.fairsplit.presentation.settings.EditProfileModal(
+                profile = currentUser,
+                focusUpiOnOpen = true,
+                onDismiss = { showEditProfileModal = false },
+                onSave = { name, email, phone, upiId, avatarUrl ->
+                    viewModel.updateProfile(name, email, phone, upiId, avatarUrl)
+                    showEditProfileModal = false
+                }
+            )
+        }
 
         if (showJoinModal) {
             com.cybernerd404.fairsplit.presentation.epics.JoinEpicModal(
@@ -120,6 +172,7 @@ object HomeTab : Tab {
                             HomeConstellationGraph(
                                 userProfile = data.userProfile,
                                 epics = data.activeEpics,
+                                cardSyncStates = cardSyncStates,
                                 onEpicClick = { epic ->
                                     navigator.push(EpicDetailScreen(epicId = epic.id))
                                 },
@@ -206,16 +259,31 @@ object HomeTab : Tab {
                                         }
                                     }
                                 } else {
+                                    val epicsRowState = rememberLazyListState()
+                                    val topEpicId = data.activeEpics.firstOrNull()?.id
+                                    LaunchedEffect(topEpicId) {
+                                        if (topEpicId != null) {
+                                            epicsRowState.animateScrollToItem(0)
+                                        }
+                                    }
                                     LazyRow(
+                                        state = epicsRowState,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         contentPadding = PaddingValues(horizontal = 2.dp)
                                     ) {
-                                        items(data.activeEpics, key = { it.id }) { epic ->
+                                        items(
+                                            items = data.activeEpics,
+                                            key = { it.inviteCode.ifBlank { it.id }.lowercase() }
+                                        ) { epic ->
+                                            val epicSyncState = cardSyncStates[epic.id] ?: epic.syncStatus.toSyncVisualState()
                                             EpicSummaryCard(
                                                 epic = epic,
+                                                syncVisualState = epicSyncState,
                                                 onClick = {
                                                     navigator.push(EpicDetailScreen(epicId = epic.id))
-                                                }
+                                                },
+                                                onRetrySyncClick = { viewModel.retrySyncNow() },
+                                                modifier = Modifier.animateItem()
                                             )
                                         }
                                     }
@@ -288,17 +356,29 @@ object HomeTab : Tab {
                             }
                         } else {
                             items(data.recentExpenses, key = { it.id }) { expense ->
+                                val expenseSyncState = cardSyncStates[expense.id] ?: expense.syncStatus.toSyncVisualState()
                                 ExpenseCard(
                                     expense = expense,
+                                    syncVisualState = expenseSyncState,
                                     onClick = {
                                         navigator.push(ExpenseDetailScreen(expenseId = expense.id))
-                                    }
+                                    },
+                                    onRetrySyncClick = { viewModel.retrySyncNow() },
+                                    modifier = Modifier.animateItem()
                                 )
                             }
                         }
                     }
                 }
             }
+
+            HomeCenterSyncOverlay(
+                activeEpics = overviewState.data?.activeEpics ?: emptyList(),
+                cardSyncStates = cardSyncStates,
+                isOfflineOrBackedOff = syncState.isOfflineOrBackedOff && !syncState.isSyncing,
+                onRetryClick = { viewModel.retrySyncNow() },
+                modifier = Modifier.align(Alignment.Center)
+            )
 
             PullRefreshIndicator(
                 refreshing = isRefreshing,
@@ -313,7 +393,9 @@ object HomeTab : Tab {
 }
 
 @Composable
-private fun HomeHeader(userProfile: UserProfile) {
+private fun HomeHeader(
+    userProfile: UserProfile
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -347,7 +429,10 @@ private fun HomeHeader(userProfile: UserProfile) {
 @Composable
 private fun EpicSummaryCard(
     epic: Epic,
-    onClick: () -> Unit
+    syncVisualState: SyncVisualState = epic.syncStatus.toSyncVisualState(),
+    onClick: () -> Unit,
+    onRetrySyncClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val isOwe = epic.yourBalance < -0.01
     val isGet = epic.yourBalance > 0.01
@@ -364,92 +449,94 @@ private fun EpicSummaryCard(
         else -> "Settled"
     }
 
+    val cardShape = RoundedCornerShape(20.dp)
+    val isPendingSkeleton = syncVisualState == SyncVisualState.PENDING || syncVisualState == SyncVisualState.SYNCING
+
     Card(
-        modifier = Modifier
+        modifier = modifier
             .width(200.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, cardShape)
+            .clip(cardShape)
+            .syncCardAnimation(state = syncVisualState, shape = cardShape, isHorizontalEntry = true)
             .clickable { onClick() },
-        shape = RoundedCornerShape(20.dp),
+        shape = cardShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = epic.name.uppercase(),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f, fill = false)
+        Crossfade(
+            targetState = isPendingSkeleton,
+            animationSpec = tween(durationMillis = 250),
+            label = "epic_summary_skeleton_crossfade"
+        ) { showSkeleton ->
+            if (showSkeleton) {
+                EpicSyncSkeletonPlaceholder(
+                    epicName = epic.name,
+                    memberCount = epic.memberCount,
+                    contentPadding = 14.dp,
+                    titleFontSize = 13.sp,
+                    primaryBarHeight = 14.dp
                 )
-                if (epic.syncStatus != SyncStatus.SYNCED) {
-                    Spacer(modifier = Modifier.width(4.dp))
+            } else {
+                Column(
+                    modifier = Modifier.padding(14.dp)
+                ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(FairSplitColors.AccentAmber.copy(alpha = 0.15f))
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Sync,
-                            contentDescription = "Pending sync",
-                            tint = FairSplitColors.AccentAmber,
-                            modifier = Modifier.size(10.dp)
-                        )
                         Text(
-                            text = "Pending",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = FairSplitColors.AccentAmber
+                            text = epic.name.uppercase(),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        SyncCardCornerAction(
+                            syncState = syncVisualState,
+                            onRetrySyncClick = onRetrySyncClick
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = "₹${epic.totalSpent.toInt()} spent",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Text(
+                        text = "${epic.memberCount} members",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(balanceColor.copy(alpha = 0.15f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = balanceText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = balanceColor
                         )
                     }
                 }
-                Icon(
-                    imageVector = Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = "₹${epic.totalSpent.toInt()} spent",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            Text(
-                text = "${epic.memberCount} members",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(balanceColor.copy(alpha = 0.15f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = balanceText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = balanceColor
-                )
             }
         }
     }

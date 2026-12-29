@@ -97,6 +97,11 @@ class ProfileSetupViewModel(
             _uiState.value = ProfileSetupUiState.Error("Display name is required")
             return
         }
+        val upiError = com.cybernerd404.fairsplit.presentation.components.validateOptionalUpiId(_upiId.value)
+        if (upiError != null) {
+            _uiState.value = ProfileSetupUiState.Error(upiError)
+            return
+        }
 
         screenModelScope.launch {
             _uiState.value = ProfileSetupUiState.Saving

@@ -92,8 +92,9 @@ class CreateEpicViewModel(
             _creationState.value = DataResource.loading()
             val result = createEpicUseCase(name, _members.value)
             _creationState.value = result
-            if (result.isSuccess() && result.data != null) {
-                onSuccess(result.data!!)
+            val savedEpic = result.data
+            if (result.isSuccess() && savedEpic != null) {
+                onSuccess(savedEpic)
             }
         }
     }

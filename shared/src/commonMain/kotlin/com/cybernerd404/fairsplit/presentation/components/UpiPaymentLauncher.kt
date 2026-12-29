@@ -3,6 +3,50 @@ package com.cybernerd404.fairsplit.presentation.components
 import androidx.compose.runtime.Composable
 import kotlin.math.roundToLong
 
+private val UPI_ID_REGEX = Regex("^[a-zA-Z0-9._-]+@[a-zA-Z0-9]+$")
+
+val COMMON_UPI_BANK_HANDLES = listOf(
+    "@okicici",
+    "@okhdfcbank",
+    "@oksbi",
+    "@ybl",
+    "@paytm",
+    "@axl"
+)
+
+/**
+ * Validates an optional trimmed UPI ID against NPCI VPA format (`name@bank`).
+ * Returns null if blank or valid, or an inline error message if invalid.
+ */
+fun validateOptionalUpiId(rawUpiId: String?): String? {
+    val trimmed = rawUpiId?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return if (UPI_ID_REGEX.matches(trimmed)) {
+        null
+    } else {
+        "Enter a valid UPI ID (e.g. name@okhdfcbank)"
+    }
+}
+
+/**
+ * Appends [handle] (e.g. `@okhdfcbank`) to the current username prefix,
+ * or replaces any existing `@handle` suffix.
+ */
+fun applyBankHandleToUpiInput(currentInput: String, handle: String): String {
+    val normalizedHandle = if (handle.startsWith("@")) handle else "@$handle"
+    val prefix = currentInput.trim().substringBefore("@").trim()
+    return if (prefix.isNotEmpty()) "$prefix$normalizedHandle" else normalizedHandle
+}
+
+/**
+ * Returns the trimmed clipboard text if it looks like a valid UPI ID, otherwise null.
+ */
+fun extractClipboardUpiCandidate(clipboardText: String?): String? {
+    val candidate = clipboardText?.trim().orEmpty()
+    if (candidate.isEmpty()) return null
+    return if (UPI_ID_REGEX.matches(candidate)) candidate else null
+}
+
 sealed class UpiLaunchResult {
     data object Launched : UpiLaunchResult()
     data object NoAppFound : UpiLaunchResult()

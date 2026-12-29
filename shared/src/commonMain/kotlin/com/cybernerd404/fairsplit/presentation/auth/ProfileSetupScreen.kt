@@ -337,10 +337,15 @@ class ProfileSetupScreen : Screen {
                                 letterSpacing = 0.5.sp
                             )
                             Spacer(modifier = Modifier.height(6.dp))
+                            val upiError = com.cybernerd404.fairsplit.presentation.components.validateOptionalUpiId(upiId)
                             OutlinedTextField(
                                 value = upiId,
                                 onValueChange = { viewModel.updateUpiId(it) },
                                 placeholder = { Text("e.g. name@okhdfcbank", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
+                                isError = upiError != null,
+                                supportingText = upiError?.let { msg ->
+                                    { Text(text = msg, color = FairSplitColors.NegativeRed, fontSize = 11.sp) }
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),

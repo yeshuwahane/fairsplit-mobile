@@ -16,16 +16,39 @@ import com.cybernerd404.fairsplit.data.remote.dto.toDto
 import com.cybernerd404.fairsplit.data.utils.currentTimeMillis
 import com.cybernerd404.fairsplit.data.utils.isValidUuid
 import com.cybernerd404.fairsplit.domain.model.SyncStatus
+import com.cybernerd404.fairsplit.presentation.components.SyncVisualState
+import com.cybernerd404.fairsplit.presentation.components.toSyncVisualState
 import io.github.aakira.napier.Napier
+import io.ktor.client.plugins.ClientRequestException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+data class OutboxSyncUiState(
+    val pendingCount: Int = 0,
+    val failedCount: Int = 0,
+    val isSyncing: Boolean = false,
+    val isOfflineOrBackedOff: Boolean = false
+) {
+    val hasVisibleActivity: Boolean
+        get() = pendingCount > 0 || failedCount > 0 || isSyncing
+}
+
+private data class ProcessOutcome(
+    val success: Boolean,
+    val permanentFailure: Boolean = false
+)
 
 class OutboxSyncManager(
     private val syncDataSource: RemoteSyncDataSource,
@@ -34,6 +57,14 @@ class OutboxSyncManager(
 ) {
     private val syncMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+    private val _syncState = MutableStateFlow(OutboxSyncUiState())
+    val syncState: StateFlow<OutboxSyncUiState> = _syncState.asStateFlow()
+    private val _activeTargetIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _recentlySyncedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _cardSyncStates = MutableStateFlow<Map<String, SyncVisualState>>(emptyMap())
+    val cardSyncStates: StateFlow<Map<String, SyncVisualState>> = _cardSyncStates.asStateFlow()
     private var consecutiveFailures = 0
     private var nextBackgroundRetryAtMs = 0L
     private val json = Json {
@@ -43,6 +74,136 @@ class OutboxSyncManager(
         encodeDefaults = true
     }
 
+    init {
+        refreshSyncUiState()
+        scope.launch {
+            LocalDatabase.outboxFlow.collect {
+                refreshSyncUiState()
+            }
+        }
+        scope.launch {
+            MockDataProvider.epicsFlow.collect {
+                refreshSyncUiState()
+            }
+        }
+        scope.launch {
+            MockDataProvider.expensesByEpicFlow.collect {
+                refreshSyncUiState()
+            }
+        }
+    }
+
+    private fun refreshSyncUiState() {
+        val outboxItems = LocalDatabase.getOutboxItems()
+        val meaningfulItems = outboxItems.filter { it.action != OutboxAction.ADD_ACTIVITY }
+            .ifEmpty { outboxItems }
+        val epicsSnapshot = MockDataProvider.allEpics.toList()
+        val expensesSnapshot = MockDataProvider.expensesByEpicId.values.map { it.toList() }.flatten()
+        val failedEpics = epicsSnapshot.count { it.syncStatus == SyncStatus.FAILED }
+        val failedExpenses = expensesSnapshot.count { it.syncStatus == SyncStatus.FAILED }
+        val failedCount = failedEpics + failedExpenses
+        val pendingCount = meaningfulItems.size.coerceAtLeast(
+            epicsSnapshot.count { it.syncStatus == SyncStatus.PENDING_CREATE || it.syncStatus == SyncStatus.PENDING_UPDATE || it.syncStatus == SyncStatus.SYNCING } +
+                expensesSnapshot.count { it.syncStatus == SyncStatus.PENDING_CREATE || it.syncStatus == SyncStatus.PENDING_UPDATE || it.syncStatus == SyncStatus.SYNCING }
+        )
+        val isBackedOff = consecutiveFailures > 0 || nextBackgroundRetryAtMs > currentTimeMillis()
+        _syncState.value = OutboxSyncUiState(
+            pendingCount = pendingCount,
+            failedCount = failedCount,
+            isSyncing = _isSyncing.value,
+            isOfflineOrBackedOff = isBackedOff
+        )
+
+        val activeIds = _activeTargetIds.value
+        val flashIds = _recentlySyncedIds.value
+        val queuedTargetIds = meaningfulItems.map { it.targetId }.toSet()
+        val stateMap = mutableMapOf<String, SyncVisualState>()
+
+        epicsSnapshot.forEach { epic ->
+            val state = resolveEntityVisualState(
+                id = epic.id,
+                status = epic.syncStatus,
+                activeIds = activeIds,
+                flashIds = flashIds,
+                queuedTargetIds = queuedTargetIds
+            )
+            if (state != SyncVisualState.IDLE) {
+                stateMap[epic.id] = state
+            }
+        }
+        expensesSnapshot.forEach { expense ->
+            val state = resolveEntityVisualState(
+                id = expense.id,
+                status = expense.syncStatus,
+                activeIds = activeIds,
+                flashIds = flashIds,
+                queuedTargetIds = queuedTargetIds
+            )
+            if (state != SyncVisualState.IDLE) {
+                stateMap[expense.id] = state
+            }
+        }
+        flashIds.forEach { id ->
+            if (id !in stateMap) {
+                stateMap[id] = SyncVisualState.SYNCED_FLASH
+            }
+        }
+        _cardSyncStates.value = stateMap
+    }
+
+    private fun resolveEntityVisualState(
+        id: String,
+        status: SyncStatus,
+        activeIds: Set<String>,
+        flashIds: Set<String>,
+        queuedTargetIds: Set<String>
+    ): SyncVisualState = when {
+        status == SyncStatus.FAILED -> SyncVisualState.FAILED
+        id in flashIds -> SyncVisualState.SYNCED_FLASH
+        id in activeIds || status == SyncStatus.SYNCING -> SyncVisualState.SYNCING
+        status != SyncStatus.SYNCED || id in queuedTargetIds -> status.toSyncVisualState().let {
+            if (it == SyncVisualState.IDLE) SyncVisualState.PENDING else it
+        }
+        else -> SyncVisualState.IDLE
+    }
+
+    private fun markRecentlySynced(vararg ids: String) {
+        val cleanIds = ids.filter { it.isNotBlank() }.toSet()
+        if (cleanIds.isEmpty()) return
+        _recentlySyncedIds.value = _recentlySyncedIds.value + cleanIds
+        refreshSyncUiState()
+        scope.launch {
+            delay(1250L)
+            _recentlySyncedIds.value = _recentlySyncedIds.value - cleanIds
+            refreshSyncUiState()
+        }
+    }
+
+    /**
+     * Clears retry backoff and any FAILED flags so the user can manually force an immediate retry.
+     */
+    fun syncNow() {
+        prepareManualRetry()
+        scope.launch {
+            flushOutbox()
+        }
+    }
+
+    /**
+     * Suspending variant of [syncNow] useful in tests and pull-to-refresh callers.
+     */
+    suspend fun syncNowAndAwait() {
+        prepareManualRetry()
+        flushOutbox()
+    }
+
+    private fun prepareManualRetry() {
+        consecutiveFailures = 0
+        nextBackgroundRetryAtMs = 0L
+        restoreFailedStatusesToPending()
+        refreshSyncUiState()
+    }
+
     /**
      * Non-blocking trigger to flush the outbox in the background with exponential backoff
      * when the server is unreachable or cold-starting.
@@ -50,6 +211,7 @@ class OutboxSyncManager(
     fun triggerSync() {
         val now = currentTimeMillis()
         if (now < nextBackgroundRetryAtMs) {
+            refreshSyncUiState()
             Napier.d(tag = "FAIRSPLIT_SYNC", message = "Skipping background triggerSync during backoff window")
             return
         }
@@ -69,37 +231,63 @@ class OutboxSyncManager(
             if (initialItems.isEmpty()) {
                 consecutiveFailures = 0
                 nextBackgroundRetryAtMs = 0L
+                _isSyncing.value = false
+                refreshSyncUiState()
                 return@withLock
             }
 
-            Napier.d(tag = "FAIRSPLIT_SYNC", message = "Flushing outbox: ${initialItems.size} pending operations")
+            _isSyncing.value = true
+            refreshSyncUiState()
+            try {
+                Napier.d(tag = "FAIRSPLIT_SYNC", message = "Flushing outbox: ${initialItems.size} pending operations")
 
-            val comparator = compareBy<SyncOutboxItem> { it.timestamp }
-                .thenBy { actionPriority(it.action) }
+                val comparator = compareBy<SyncOutboxItem> { it.timestamp }
+                    .thenBy { actionPriority(it.action) }
 
-            while (true) {
-                val currentItems = LocalDatabase.getOutboxItems()
-                val nextItem = currentItems.minWithOrNull(comparator)
-                if (nextItem == null) {
-                    consecutiveFailures = 0
-                    nextBackgroundRetryAtMs = 0L
-                    break
+                while (true) {
+                    val currentItems = LocalDatabase.getOutboxItems()
+                    val nextItem = currentItems.minWithOrNull(comparator)
+                    if (nextItem == null) {
+                        consecutiveFailures = 0
+                        nextBackgroundRetryAtMs = 0L
+                        break
+                    }
+
+                    val fallbackPendingStatus = captureFallbackPendingStatus(nextItem)
+                    _activeTargetIds.value = setOfNotNull(
+                        nextItem.targetId,
+                        MockDataProvider.resolveEpicId(nextItem.targetId),
+                        MockDataProvider.resolveExpenseId(nextItem.targetId)
+                    )
+                    setTargetSyncStatus(nextItem, SyncStatus.SYNCING)
+                    refreshSyncUiState()
+
+                    val outcome = processItem(nextItem)
+                    _activeTargetIds.value = emptySet()
+                    if (outcome.success) {
+                        LocalDatabase.removeOutboxItem(nextItem.id)
+                        consecutiveFailures = 0
+                        nextBackgroundRetryAtMs = 0L
+                        refreshSyncUiState()
+                        Napier.d(tag = "FAIRSPLIT_SYNC", message = "Synced outbox item: ${nextItem.action} for ${nextItem.targetId}")
+                    } else {
+                        consecutiveFailures++
+                        val shouldMarkFailed = outcome.permanentFailure || consecutiveFailures >= 3
+                        setTargetSyncStatus(
+                            nextItem,
+                            if (shouldMarkFailed) SyncStatus.FAILED else fallbackPendingStatus
+                        )
+                        val backoffMs = (5_000L shl (consecutiveFailures - 1).coerceAtMost(3)).coerceAtMost(30_000L)
+                        nextBackgroundRetryAtMs = currentTimeMillis() + backoffMs
+                        refreshSyncUiState()
+                        // Stop processing subsequent items to preserve FIFO dependencies
+                        Napier.w(tag = "FAIRSPLIT_SYNC", message = "Outbox paused at ${nextItem.id}; backoff=${backoffMs}ms, failed=$shouldMarkFailed")
+                        break
+                    }
                 }
-
-                val success = processItem(nextItem)
-                if (success) {
-                    LocalDatabase.removeOutboxItem(nextItem.id)
-                    consecutiveFailures = 0
-                    nextBackgroundRetryAtMs = 0L
-                    Napier.d(tag = "FAIRSPLIT_SYNC", message = "Synced outbox item: ${nextItem.action} for ${nextItem.targetId}")
-                } else {
-                    consecutiveFailures++
-                    val backoffMs = (5_000L shl (consecutiveFailures - 1).coerceAtMost(3)).coerceAtMost(30_000L)
-                    nextBackgroundRetryAtMs = currentTimeMillis() + backoffMs
-                    // Stop processing subsequent items to preserve FIFO dependencies
-                    Napier.w(tag = "FAIRSPLIT_SYNC", message = "Outbox paused at ${nextItem.id}; backoff=${backoffMs}ms")
-                    break
-                }
+            } finally {
+                _isSyncing.value = false
+                refreshSyncUiState()
             }
         }
     }
@@ -115,9 +303,9 @@ class OutboxSyncManager(
         OutboxAction.DELETE_EPIC -> 7
     }
 
-    private suspend fun processItem(item: SyncOutboxItem): Boolean {
+    private suspend fun processItem(item: SyncOutboxItem): ProcessOutcome {
         return try {
-            when (item.action) {
+            val succeeded = when (item.action) {
                 OutboxAction.CREATE_EPIC -> {
                     val dto = json.decodeFromString<EpicDto>(item.payloadJson)
                     val response = syncDataSource.saveEpic(dto)
@@ -132,7 +320,7 @@ class OutboxSyncManager(
                 OutboxAction.UPDATE_EPIC -> {
                     val rawEpicId = item.epicId ?: item.targetId
                     val resolvedEpicId = ensureServerEpicUuid(rawEpicId)
-                        ?: return true // Epic no longer exists locally & was never synced
+                        ?: return ProcessOutcome(true) // Epic no longer exists locally & was never synced
                     val dto = json.decodeFromString<EpicDto>(item.payloadJson).copy(id = resolvedEpicId)
                     val response = syncDataSource.updateEpic(dto)
                     markEpicSynced(resolvedEpicId, response)
@@ -143,7 +331,7 @@ class OutboxSyncManager(
                     val resolvedId = MockDataProvider.resolveEpicId(item.targetId)
                     if (!isValidUuid(resolvedId)) {
                         // Never existed on server; nothing to delete remotely
-                        return true
+                        return ProcessOutcome(true)
                     }
                     syncDataSource.deleteEpic(resolvedId)
                 }
@@ -154,7 +342,7 @@ class OutboxSyncManager(
                     val resolvedEpicId = ensureServerEpicUuid(rawEpicId)
                         ?: run {
                             Napier.w(tag = "FAIRSPLIT_SYNC", message = "Dropping orphaned expense ${item.targetId} for missing non-UUID epic $rawEpicId")
-                            return true
+                            return ProcessOutcome(true)
                         }
                     val localReceiptPath = rawDto.receiptUrl
                     val syncedReceiptUrl = resolveAndUploadReceiptUrl(localReceiptPath, "receipt_${item.targetId}")
@@ -178,7 +366,7 @@ class OutboxSyncManager(
                 OutboxAction.UPDATE_EXPENSE -> {
                     val rawDto = json.decodeFromString<ExpenseDto>(item.payloadJson)
                     val rawEpicId = item.epicId ?: rawDto.epicId
-                    val resolvedEpicId = ensureServerEpicUuid(rawEpicId) ?: return true
+                    val resolvedEpicId = ensureServerEpicUuid(rawEpicId) ?: return ProcessOutcome(true)
                     val resolvedExpenseId = MockDataProvider.resolveExpenseId(item.targetId)
                     val localReceiptPath = rawDto.receiptUrl
                     val syncedReceiptUrl = resolveAndUploadReceiptUrl(localReceiptPath, "receipt_${resolvedExpenseId}")
@@ -205,7 +393,7 @@ class OutboxSyncManager(
                     val resolvedExpenseId = MockDataProvider.resolveExpenseId(item.targetId)
                     if (!isValidUuid(resolvedEpicId) || !isValidUuid(resolvedExpenseId)) {
                         // Never existed on server; local deletion is sufficient
-                        return true
+                        return ProcessOutcome(true)
                     }
                     syncDataSource.deleteExpense(resolvedEpicId, resolvedExpenseId)
                 }
@@ -213,25 +401,150 @@ class OutboxSyncManager(
                 OutboxAction.CREATE_TRANSACTION -> {
                     val rawDto = json.decodeFromString<TransactionDto>(item.payloadJson)
                     val rawEpicId = item.epicId ?: rawDto.epicId
-                    val resolvedEpicId = ensureServerEpicUuid(rawEpicId) ?: return true
+                    val resolvedEpicId = ensureServerEpicUuid(rawEpicId) ?: return ProcessOutcome(true)
                     val dto = if (rawDto.epicId == resolvedEpicId) rawDto else rawDto.copy(epicId = resolvedEpicId)
                     syncDataSource.addTransaction(dto)
+                    markSettlementExpensesSynced(resolvedEpicId, dto)
                     true
                 }
 
                 OutboxAction.ADD_ACTIVITY -> {
                     val rawDto = json.decodeFromString<ActivityDto>(item.payloadJson)
                     val rawEpicId = item.epicId ?: rawDto.epicId
-                    val resolvedEpicId = ensureServerEpicUuid(rawEpicId) ?: return true
+                    val resolvedEpicId = ensureServerEpicUuid(rawEpicId) ?: return ProcessOutcome(true)
                     val resolvedExpId = rawDto.expenseId?.let { MockDataProvider.resolveExpenseId(it) }
                     val dto = rawDto.copy(epicId = resolvedEpicId, expenseId = resolvedExpId)
                     syncDataSource.addActivity(dto)
                     true
                 }
             }
+            ProcessOutcome(success = succeeded)
+        } catch (e: ClientRequestException) {
+            val code = e.response.status.value
+            val isPermanent = code in 400..499 && code !in listOf(401, 408, 429)
+            Napier.w(tag = "FAIRSPLIT_SYNC", message = "HTTP $code failed outbox item ${item.action}: ${e.message}")
+            ProcessOutcome(success = false, permanentFailure = isPermanent)
+        } catch (e: SerializationException) {
+            Napier.w(tag = "FAIRSPLIT_SYNC", message = "Serialization failed for outbox item ${item.action}: ${e.message}")
+            ProcessOutcome(success = false, permanentFailure = true)
         } catch (e: Exception) {
             Napier.w(tag = "FAIRSPLIT_SYNC", message = "Failed to process outbox item ${item.action}: ${e.message}")
-            false
+            ProcessOutcome(success = false, permanentFailure = false)
+        }
+    }
+
+    private fun captureFallbackPendingStatus(item: SyncOutboxItem): SyncStatus {
+        val current = when (item.action) {
+            OutboxAction.CREATE_EPIC, OutboxAction.UPDATE_EPIC -> {
+                val id = MockDataProvider.resolveEpicId(item.epicId ?: item.targetId)
+                MockDataProvider.allEpics.firstOrNull { it.id == id || it.id == item.targetId }?.syncStatus
+            }
+            OutboxAction.CREATE_EXPENSE, OutboxAction.UPDATE_EXPENSE -> {
+                val epicId = MockDataProvider.resolveEpicId(item.epicId.orEmpty())
+                val expId = MockDataProvider.resolveExpenseId(item.targetId)
+                MockDataProvider.expensesByEpicId[epicId]?.firstOrNull { it.id == expId || it.id == item.targetId }?.syncStatus
+            }
+            OutboxAction.CREATE_TRANSACTION -> SyncStatus.PENDING_CREATE
+            else -> null
+        }
+        return when (current) {
+            SyncStatus.PENDING_CREATE, SyncStatus.PENDING_UPDATE, SyncStatus.PENDING_DELETE -> current
+            else -> if (item.action == OutboxAction.UPDATE_EPIC || item.action == OutboxAction.UPDATE_EXPENSE) {
+                SyncStatus.PENDING_UPDATE
+            } else {
+                SyncStatus.PENDING_CREATE
+            }
+        }
+    }
+
+    private fun setTargetSyncStatus(item: SyncOutboxItem, status: SyncStatus) {
+        when (item.action) {
+            OutboxAction.CREATE_EPIC, OutboxAction.UPDATE_EPIC -> {
+                val id = MockDataProvider.resolveEpicId(item.epicId ?: item.targetId)
+                val idx = MockDataProvider.allEpics.indexOfFirst { it.id == id || it.id == item.targetId }
+                if (idx >= 0 && MockDataProvider.allEpics[idx].syncStatus != status) {
+                    MockDataProvider.allEpics[idx] = MockDataProvider.allEpics[idx].copy(syncStatus = status)
+                    MockDataProvider.persistToLocalDatabase()
+                }
+            }
+            OutboxAction.CREATE_EXPENSE, OutboxAction.UPDATE_EXPENSE -> {
+                val epicId = MockDataProvider.resolveEpicId(item.epicId.orEmpty())
+                val expId = MockDataProvider.resolveExpenseId(item.targetId)
+                val list = MockDataProvider.expensesByEpicId[epicId]
+                val idx = list?.indexOfFirst { it.id == expId || it.id == item.targetId } ?: -1
+                if (list != null && idx >= 0 && list[idx].syncStatus != status) {
+                    list[idx] = list[idx].copy(syncStatus = status)
+                    MockDataProvider.persistToLocalDatabase()
+                }
+            }
+            OutboxAction.CREATE_TRANSACTION -> {
+                val epicId = MockDataProvider.resolveEpicId(item.epicId.orEmpty())
+                val list = MockDataProvider.expensesByEpicId[epicId] ?: return
+                var changed = false
+                list.forEachIndexed { idx, exp ->
+                    if ((exp.isSettlement || exp.title.startsWith("Settlement:", ignoreCase = true)) &&
+                        exp.syncStatus != SyncStatus.SYNCED &&
+                        exp.syncStatus != status
+                    ) {
+                        list[idx] = exp.copy(syncStatus = status)
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    MockDataProvider.persistToLocalDatabase()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun restoreFailedStatusesToPending() {
+        var changed = false
+        MockDataProvider.allEpics.forEachIndexed { idx, epic ->
+            if (epic.syncStatus == SyncStatus.FAILED) {
+                val hasUpdate = LocalDatabase.getOutboxItems().any {
+                    it.action == OutboxAction.UPDATE_EPIC && (it.targetId == epic.id || it.epicId == epic.id)
+                }
+                MockDataProvider.allEpics[idx] = epic.copy(
+                    syncStatus = if (hasUpdate) SyncStatus.PENDING_UPDATE else SyncStatus.PENDING_CREATE
+                )
+                changed = true
+            }
+        }
+        MockDataProvider.expensesByEpicId.values.forEach { expenses ->
+            expenses.forEachIndexed { idx, expense ->
+                if (expense.syncStatus == SyncStatus.FAILED) {
+                    val hasUpdate = LocalDatabase.getOutboxItems().any {
+                        it.action == OutboxAction.UPDATE_EXPENSE && it.targetId == expense.id
+                    }
+                    expenses[idx] = expense.copy(
+                        syncStatus = if (hasUpdate) SyncStatus.PENDING_UPDATE else SyncStatus.PENDING_CREATE
+                    )
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            MockDataProvider.persistToLocalDatabase()
+        }
+    }
+
+    private fun markSettlementExpensesSynced(epicId: String, dto: TransactionDto) {
+        val list = MockDataProvider.expensesByEpicId[epicId] ?: return
+        var changed = false
+        list.forEachIndexed { idx, exp ->
+            val isMatchingSettlement = (exp.isSettlement || exp.title.startsWith("Settlement:", ignoreCase = true)) &&
+                exp.paidBy.id == dto.fromMember.id &&
+                kotlin.math.abs(exp.amount - dto.amount) < 0.01 &&
+                exp.syncStatus != SyncStatus.SYNCED
+            if (isMatchingSettlement) {
+                list[idx] = exp.copy(syncStatus = SyncStatus.SYNCED)
+                markRecentlySynced(exp.id)
+                changed = true
+            }
+        }
+        if (changed) {
+            MockDataProvider.persistToLocalDatabase()
         }
     }
 
@@ -281,6 +594,7 @@ class OutboxSyncManager(
                 MockDataProvider.persistToLocalDatabase()
             }
         }
+        markRecentlySynced(oldEpicId, newEpicId)
     }
 
     private fun remapEpicIdEverywhere(oldEpicId: String, newEpicId: String, remoteEpic: EpicDto? = null) {
@@ -511,5 +825,6 @@ class OutboxSyncManager(
         }
 
         MockDataProvider.persistToLocalDatabase()
+        markRecentlySynced(oldExpenseId, newExpenseId)
     }
 }

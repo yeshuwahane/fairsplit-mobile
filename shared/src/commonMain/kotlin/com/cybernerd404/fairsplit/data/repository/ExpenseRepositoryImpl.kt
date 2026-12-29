@@ -43,13 +43,13 @@ class ExpenseRepositoryImpl(
             if (remoteList != null) {
                 val serverList = remoteList.map { it.toDomain() }
 
-                // Non-destructive upsert: Preserve local expenses that are pending sync
-                val localList = MockDataProvider.expensesByEpicId[resolvedId] ?: emptyList()
+                // Non-destructive upsert: Preserve local pending expenses FIRST
+                val localList = (MockDataProvider.expensesByEpicId[resolvedId] ?: emptyList()).toList()
                 val pendingList = localList.filter { it.syncStatus != SyncStatus.SYNCED }
 
-                val mergedMap = mutableMapOf<String, Expense>()
-                serverList.forEach { mergedMap[it.id] = it }
+                val mergedMap = linkedMapOf<String, Expense>()
                 pendingList.forEach { mergedMap[it.id] = it }
+                serverList.forEach { if (!mergedMap.containsKey(it.id)) mergedMap[it.id] = it }
 
                 MockDataProvider.expensesByEpicId[resolvedId] = mergedMap.values.toMutableList()
                 MockDataProvider.recalculateEpicById(resolvedId)
@@ -119,11 +119,21 @@ class ExpenseRepositoryImpl(
             syncStatus = SyncStatus.PENDING_CREATE
         )
 
-        // 1. Write to local in-memory and disk database FIRST
+        // 1. Write to local in-memory store & enqueue persistent Outbox BEFORE emitting Flow
         val list = MockDataProvider.expensesByEpicId.getOrPut(resolvedEpicId) { mutableListOf() }
         list.add(0, newExpense)
 
-        // Automatically recalculate Epic totals, member balances, and settlements
+        val expenseOutboxItem = SyncOutboxItem(
+            id = "outbox_exp_${newExpense.id}_${currentTimeMillis()}",
+            action = OutboxAction.CREATE_EXPENSE,
+            targetId = newExpense.id,
+            epicId = resolvedEpicId,
+            payloadJson = json.encodeToString(newExpense.toDto()),
+            timestamp = currentTimeMillis()
+        )
+        LocalDatabase.enqueueOutboxItem(expenseOutboxItem)
+
+        // Automatically recalculate Epic totals, persist to disk & emit reactive flows
         MockDataProvider.recalculateEpicById(resolvedEpicId)
 
         val actEntry = MockDataProvider.logActivity(
@@ -138,19 +148,6 @@ class ExpenseRepositoryImpl(
             expenseId = newExpenseId
         )
 
-        MockDataProvider.persistToLocalDatabase()
-
-        // 2. Enqueue into persistent outbox queue
-        val expenseOutboxItem = SyncOutboxItem(
-            id = "outbox_exp_${newExpense.id}_${currentTimeMillis()}",
-            action = OutboxAction.CREATE_EXPENSE,
-            targetId = newExpense.id,
-            epicId = resolvedEpicId,
-            payloadJson = json.encodeToString(newExpense.toDto()),
-            timestamp = currentTimeMillis()
-        )
-        LocalDatabase.enqueueOutboxItem(expenseOutboxItem)
-
         val actOutboxItem = SyncOutboxItem(
             id = "outbox_act_${actEntry.id}_${currentTimeMillis()}",
             action = OutboxAction.ADD_ACTIVITY,
@@ -160,6 +157,9 @@ class ExpenseRepositoryImpl(
             timestamp = currentTimeMillis() + 1
         )
         LocalDatabase.enqueueOutboxItem(actOutboxItem)
+
+        // 2. Persist final snapshot and emit updated flows
+        MockDataProvider.persistToLocalDatabase()
 
         // 3. Trigger asynchronous background sync
         outboxSyncManager?.triggerSync()
@@ -378,7 +378,8 @@ class ExpenseRepositoryImpl(
             yourShare = yourShare,
             yourBalanceImpact = yourImpact,
             createdBy = currentUserMember,
-            createdAtTime = getCurrentFormattedTime()
+            createdAtTime = getCurrentFormattedTime(),
+            syncStatus = SyncStatus.PENDING_CREATE
         )
 
         val list = MockDataProvider.expensesByEpicId.getOrPut(resolvedEpicId) { mutableListOf() }

@@ -16,8 +16,12 @@ object SessionManager {
     private val _sessionExpired = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val sessionExpired = _sessionExpired.asSharedFlow()
 
+    // In-memory session flag: suppressed for current session on Cancel, resets on cold launch or new login
+    var upiPromptShownThisSession: Boolean = false
+
     fun handleUnauthorized(tokenStorage: TokenStorage? = null) {
         Napier.w(tag = "FAIRSPLIT_AUTH", message = "401 Unauthorized detected — clearing JWT & local session and redirecting to Login")
+        upiPromptShownThisSession = false
         try {
             tokenStorage?.clearTokens()
         } catch (_: Exception) {}

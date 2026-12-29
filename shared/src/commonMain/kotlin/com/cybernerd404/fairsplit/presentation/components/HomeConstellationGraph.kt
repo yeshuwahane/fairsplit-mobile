@@ -5,9 +5,11 @@ import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -49,10 +51,12 @@ import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.*
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeConstellationGraph(
     userProfile: UserProfile,
     epics: List<Epic>,
+    cardSyncStates: Map<String, SyncVisualState> = emptyMap(),
     onEpicClick: (Epic) -> Unit,
     onCreateEpicClick: (() -> Unit)? = null,
     onJoinEpicClick: (() -> Unit)? = null,
@@ -223,7 +227,7 @@ fun HomeConstellationGraph(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp),
+                    .height(256.dp),
                 contentAlignment = Alignment.Center
             ) {
             // Orbital Canvas
@@ -325,24 +329,30 @@ fun HomeConstellationGraph(
                     else -> FairSplitColors.SettledGrey
                 }
 
+                val nodeShape = RoundedCornerShape(14.dp)
+                val nodeSyncState = cardSyncStates[epic.id] ?: epic.syncStatus.toSyncVisualState()
+
                 Box(
                     modifier = Modifier
                         .offset(x = offsetDp.x.dp, y = (36.dp + offsetDp.y.dp))
                         .widthIn(min = 90.dp, max = 106.dp)
                         .scale(if (isSelected) 1.05f else 0.95f)
-                        .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (isSelected) MaterialTheme.colorScheme.surfaceVariant
-                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            nodeShape
                         )
                         .border(
                             width = if (isSelected) 2.dp else 1.dp,
                             color = if (isSelected) nodeAccent else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = nodeShape
                         )
-                        .clickable {
-                            selectedEpicId = epic.id
-                        }
+                        .clip(nodeShape)
+                        .syncCardAnimation(state = nodeSyncState, shape = nodeShape)
+                        .combinedClickable(
+                            onClick = { onEpicClick(epic) },
+                            onLongClick = { selectedEpicId = epic.id }
+                        )
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -431,57 +441,6 @@ fun HomeConstellationGraph(
                 )
             }
         }
-        }
-
-        // Active Epic Contextual Action Banner
-        AnimatedVisibility(
-            visible = selectedEpic != null,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            if (selectedEpic != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                        .clickable { onEpicClick(selectedEpic) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = selectedEpic.name,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "• ${selectedEpic.memberCount} members",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text(
-                            text = "Total $currencySymbol${selectedEpic.totalSpent.toInt()} • Tap to enter Epic graph",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    Icon(
-                        imageVector = Icons.Default.ArrowForward,
-                        contentDescription = "Enter Epic",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
         }
     }
 }

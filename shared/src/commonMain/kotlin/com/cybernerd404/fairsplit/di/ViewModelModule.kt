@@ -12,17 +12,17 @@ import com.cybernerd404.fairsplit.presentation.transactions.detail.TransactionDe
 import org.koin.dsl.module
 
 val viewModelModule = module {
-    single { HomeViewModel(get()) }
-    single { EpicsViewModel(get()) }
-    factory { (epicId: String) -> EpicDetailViewModel(epicId, get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    factory { HomeViewModel(get(), get(), get(), get()) }
+    factory { EpicsViewModel(get(), get(), get()) }
+    factory { (epicId: String) -> EpicDetailViewModel(epicId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     factory { CreateEpicViewModel(get(), get()) }
     factory { (expenseId: String) -> ExpenseDetailViewModel(expenseId, get(), get()) }
     factory { (initialEpicId: String?, existingExpenseId: String?) ->
         AddExpenseViewModel(initialEpicId, existingExpenseId, get(), get(), get(), get(), get(), get(), getOrNull())
     }
-    single { TransactionsViewModel(get(), get()) }
+    factory { TransactionsViewModel(get(), get()) }
     factory { (transactionId: String) -> TransactionDetailViewModel(transactionId, get(), get(), get(), get()) }
-    single { SettingsViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    factory { SettingsViewModel(get(), get(), get(), get(), get(), get(), get()) }
     factory { com.cybernerd404.fairsplit.presentation.auth.AuthViewModel(get(), get(), get(), get(), get(), get()) }
     factory { com.cybernerd404.fairsplit.presentation.auth.ProfileSetupViewModel(get(), get()) }
 }

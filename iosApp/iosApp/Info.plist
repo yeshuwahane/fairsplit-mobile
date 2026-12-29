@@ -5,11 +5,13 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>FairSplit needs camera access to capture physical receipts and bill photos.</string>
+	<string>FairSplit needs camera access to scan Epic QR codes and capture receipt photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>FairSplit needs photo library access to attach bill photos and payment screenshots.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>FairSplit needs permission to save receipts to your photo library.</string>
+	<key>GIDClientID</key>
+	<string>73430514324-qcstcirnbno0qjn9o0k2pa2qcelkni07.apps.googleusercontent.com</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -22,6 +24,16 @@
 				<string>fairsplit</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.googleusercontent.apps.73430514324-qcstcirnbno0qjn9o0k2pa2qcelkni07</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.73430514324-qcstcirnbno0qjn9o0k2pa2qcelkni07</string>
+			</array>
+		</dict>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
@@ -30,7 +42,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>FairSplit connects to your local development server to sync epics and expenses.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 </dict>
 </plist>

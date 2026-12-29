@@ -36,6 +36,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.cybernerd404.fairsplit.domain.model.Epic
 import com.cybernerd404.fairsplit.domain.model.Member
 import com.cybernerd404.fairsplit.theme.FairSplitColors
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 @Composable
@@ -84,6 +85,8 @@ fun SettleUpModal(
     var upiFeedbackMessage by remember { mutableStateOf<String?>(null) }
     val paymentMethods = listOf("UPI", "Cash")
     val clipboardManager = LocalClipboardManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     val receiverUpiId = remember(selectedReceiver, epic.members) {
         selectedReceiver.upiId?.trim()?.takeIf { it.isNotBlank() }
@@ -445,10 +448,18 @@ fun SettleUpModal(
                                                 when (result) {
                                                     UpiLaunchResult.Launched -> Unit
                                                     UpiLaunchResult.NoAppFound -> {
-                                                        upiFeedbackMessage = "No UPI app installed. Tap Copy UPI ID to pay manually."
+                                                        clipboardManager.setText(AnnotatedString(receiverUpiId))
+                                                        val msg = "No UPI app installed — copied $receiverUpiId"
+                                                        upiFeedbackMessage = msg
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(msg)
+                                                        }
                                                     }
                                                     is UpiLaunchResult.Failed -> {
                                                         upiFeedbackMessage = result.message
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(result.message)
+                                                        }
                                                     }
                                                 }
                                             },
@@ -478,7 +489,11 @@ fun SettleUpModal(
                                         OutlinedButton(
                                             onClick = {
                                                 clipboardManager.setText(AnnotatedString(receiverUpiId))
-                                                upiFeedbackMessage = "Copied $receiverUpiId to clipboard"
+                                                val msg = "Copied $receiverUpiId to clipboard"
+                                                upiFeedbackMessage = msg
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar(msg)
+                                                }
                                             },
                                             modifier = Modifier.weight(1f).height(40.dp),
                                             shape = RoundedCornerShape(10.dp),
@@ -598,6 +613,11 @@ fun SettleUpModal(
                     }
                 }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
     }
 

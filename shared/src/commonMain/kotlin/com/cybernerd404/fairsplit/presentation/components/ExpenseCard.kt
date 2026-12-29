@@ -26,7 +26,9 @@ import com.cybernerd404.fairsplit.domain.model.ExpenseCategory
 fun ExpenseCard(
     expense: Expense,
     currencySymbol: String = "₹",
+    syncVisualState: SyncVisualState = expense.syncStatus.toSyncVisualState(),
     onClick: () -> Unit,
+    onRetrySyncClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isSettlement = expense.isSettlement
@@ -57,12 +59,15 @@ fun ExpenseCard(
         MaterialTheme.colorScheme.outline
     }
 
+    val cardShape = RoundedCornerShape(16.dp)
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(cardBg)
-            .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+            .background(cardBg, cardShape)
+            .border(1.dp, cardBorder, cardShape)
+            .clip(cardShape)
+            .syncCardAnimation(state = syncVisualState, shape = cardShape)
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -164,12 +169,23 @@ fun ExpenseCard(
             horizontalAlignment = Alignment.End,
             modifier = Modifier.wrapContentWidth()
         ) {
-            Text(
-                text = "$currencySymbol${expense.amount.toInt()}",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (isSettlement) com.cybernerd404.fairsplit.theme.FairSplitColors.PositiveGreen else MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (syncVisualState == SyncVisualState.FAILED || syncVisualState == SyncVisualState.SYNCED_FLASH) {
+                    SyncCardCornerAction(
+                        syncState = syncVisualState,
+                        onRetrySyncClick = onRetrySyncClick
+                    )
+                }
+                Text(
+                    text = "$currencySymbol${expense.amount.toInt()}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isSettlement) com.cybernerd404.fairsplit.theme.FairSplitColors.PositiveGreen else MaterialTheme.colorScheme.onSurface
+                )
+            }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = when {

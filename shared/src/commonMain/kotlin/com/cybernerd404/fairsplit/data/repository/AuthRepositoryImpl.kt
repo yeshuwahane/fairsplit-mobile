@@ -444,6 +444,7 @@ class AuthRepositoryImpl(
         try {
             val refreshToken = tokenStorage.getRefreshToken()
             remoteAuthDataSource.logout(refreshToken)
+            com.cybernerd404.fairsplit.data.local.SessionManager.upiPromptShownThisSession = false
             tokenStorage.clearTokens()
             LocalDatabase.logout()
             MockDataProvider.resetAllData()
@@ -451,6 +452,7 @@ class AuthRepositoryImpl(
             emit(DataResource.success(true))
         } catch (e: Exception) {
             Napier.e(tag = "FAIRSPLIT_AUTH", message = "Logout error: ${e.message}")
+            com.cybernerd404.fairsplit.data.local.SessionManager.upiPromptShownThisSession = false
             tokenStorage.clearTokens()
             LocalDatabase.logout()
             MockDataProvider.resetAllData()

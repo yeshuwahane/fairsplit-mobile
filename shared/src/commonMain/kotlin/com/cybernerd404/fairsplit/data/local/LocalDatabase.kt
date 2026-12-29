@@ -3,6 +3,9 @@ package com.cybernerd404.fairsplit.data.local
 import com.cybernerd404.fairsplit.domain.model.*
 import com.russhwolf.settings.Settings
 import com.russhwolf.settings.set
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -76,6 +79,7 @@ object LocalDatabase {
     private const val KEY_AUTH_PROVIDER = "fairsplit_db_auth_provider_v1"
     private const val KEY_RECENT_PEERS = "fairsplit_db_recent_peers_v1"
     private const val KEY_OUTBOX_QUEUE = "fairsplit_db_sync_outbox_v1"
+    private const val KEY_DISMISS_UPI_PROMPT = "fairsplit_dismiss_upi_prompt_v1"
 
     fun isDatabaseInitialized(): Boolean {
         return settings.getBoolean(KEY_IS_INITIALIZED, false)
@@ -112,6 +116,14 @@ object LocalDatabase {
 
     fun getAuthProvider(): String? {
         return settings.getStringOrNull(KEY_AUTH_PROVIDER)
+    }
+
+    fun getDismissUpiPrompt(): Boolean {
+        return settings.getBoolean(KEY_DISMISS_UPI_PROMPT, false)
+    }
+
+    fun setDismissUpiPrompt(dismissed: Boolean) {
+        settings[KEY_DISMISS_UPI_PROMPT] = dismissed
     }
 
     fun setAuthProvider(provider: String?) {
@@ -333,10 +345,15 @@ object LocalDatabase {
     }
 
     // Persistent Sync Outbox (FIFO Queue)
+    private val _outboxFlow = MutableStateFlow<List<SyncOutboxItem>>(emptyList())
+    val outboxFlow: StateFlow<List<SyncOutboxItem>> = _outboxFlow.asStateFlow()
+
     fun getOutboxItems(): List<SyncOutboxItem> {
         val raw = settings.getStringOrNull(KEY_OUTBOX_QUEUE) ?: return emptyList()
         return try {
-            json.decodeFromString<List<SyncOutboxItem>>(raw)
+            json.decodeFromString<List<SyncOutboxItem>>(raw).also {
+                if (_outboxFlow.value != it) _outboxFlow.value = it
+            }
         } catch (e: Exception) {
             emptyList()
         }
@@ -345,6 +362,7 @@ object LocalDatabase {
     fun saveOutboxItems(items: List<SyncOutboxItem>) {
         try {
             settings[KEY_OUTBOX_QUEUE] = json.encodeToString(items)
+            _outboxFlow.value = items.toList()
         } catch (e: Exception) {
             io.github.aakira.napier.Napier.w("DB saveOutboxItems error: ${e.message}")
         }
@@ -398,5 +416,6 @@ object LocalDatabase {
      */
     fun clearAllData() {
         settings.clear()
+        _outboxFlow.value = emptyList()
     }
 }

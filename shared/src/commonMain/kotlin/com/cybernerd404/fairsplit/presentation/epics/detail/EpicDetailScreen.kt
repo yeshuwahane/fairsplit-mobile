@@ -58,6 +58,7 @@ data class EpicDetailScreen(val epicId: String) : Screen {
         val expensesState by viewModel.expensesState.collectAsState()
         val selectedTab by viewModel.selectedTab.collectAsState()
         val isRefreshing by viewModel.isRefreshing.collectAsState()
+        val cardSyncStates by viewModel.cardSyncStates.collectAsState()
         val navigator = LocalNavigator.currentOrThrow
 
         val pullRefreshState = rememberPullRefreshState(
@@ -342,9 +343,11 @@ data class EpicDetailScreen(val epicId: String) : Screen {
                                 EpicDetailTab.OVERVIEW -> {
                                     OverviewTabContent(
                                         epic = epic,
+                                        cardSyncStates = cardSyncStates,
                                         onExpenseClick = { expenseId ->
                                             navigator.push(ExpenseDetailScreen(expenseId = expenseId))
                                         },
+                                        onRetrySyncClick = { viewModel.retrySyncNow() },
                                         onSettleClick = { payer, receiver, amount ->
                                             settleDebtor = payer
                                             settleCreditor = receiver
@@ -356,15 +359,18 @@ data class EpicDetailScreen(val epicId: String) : Screen {
                                 EpicDetailTab.EXPENSES -> {
                                     ExpensesTabContent(
                                         expenses = expenses,
+                                        cardSyncStates = cardSyncStates,
                                         onExpenseClick = { expenseId ->
                                             navigator.push(ExpenseDetailScreen(expenseId = expenseId))
-                                        }
+                                        },
+                                        onRetrySyncClick = { viewModel.retrySyncNow() }
                                     )
                                 }
                                 EpicDetailTab.BALANCES -> {
                                     BalancesTabContent(
                                         epic = epic,
                                         expenses = expenses,
+                                        cardSyncStates = cardSyncStates,
                                         onSettleClick = { settlement ->
                                             settleDebtor = settlement.fromMember
                                             settleCreditor = settlement.toMember
@@ -378,7 +384,8 @@ data class EpicDetailScreen(val epicId: String) : Screen {
                                             }
                                             val targetTxId = tx?.id ?: expense.id
                                             navigator.push(TransactionDetailScreen(transactionId = targetTxId))
-                                        }
+                                        },
+                                        onRetrySyncClick = { viewModel.retrySyncNow() }
                                     )
                                 }
                                 EpicDetailTab.ACTIVITY -> {
@@ -414,13 +421,16 @@ data class EpicDetailScreen(val epicId: String) : Screen {
 @Composable
 private fun OverviewTabContent(
     epic: Epic,
+    cardSyncStates: Map<String, SyncVisualState> = emptyMap(),
     onExpenseClick: (String) -> Unit,
+    onRetrySyncClick: () -> Unit = {},
     onSettleClick: (payer: com.cybernerd404.fairsplit.domain.model.Member?, receiver: com.cybernerd404.fairsplit.domain.model.Member?, amount: Double?) -> Unit
 ) {
     val maxContribution = epic.members.maxOfOrNull { it.totalSpent } ?: 1.0
     val othersSpent = epic.totalSpent - epic.yourSpent
     val isOwe = epic.yourBalance < -0.01
     val isGet = epic.yourBalance > 0.01
+    val epicSyncState = cardSyncStates[epic.id] ?: epic.syncStatus.toSyncVisualState()
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -428,19 +438,22 @@ private fun OverviewTabContent(
     ) {
         // 1. Epic Overview Hero Card (Clean alignment, no cut-offs)
         item {
+            val heroShape = RoundedCornerShape(24.dp)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp)),
-                shape = RoundedCornerShape(24.dp),
+                    .border(1.dp, MaterialTheme.colorScheme.outline, heroShape)
+                    .clip(heroShape)
+                    .syncCardAnimation(state = epicSyncState, shape = heroShape),
+                shape = heroShape,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp)
-                ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp)
+                    ) {
                     // Top Labels Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -549,6 +562,16 @@ private fun OverviewTabContent(
                             )
                         }
                     }
+                    }
+                    if (epicSyncState == SyncVisualState.FAILED || epicSyncState == SyncVisualState.SYNCED_FLASH) {
+                        SyncCardCornerAction(
+                            syncState = epicSyncState,
+                            onRetrySyncClick = onRetrySyncClick,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -617,11 +640,16 @@ private fun OverviewTabContent(
                 )
 
                 epic.recentExpenses.take(3).forEach { expense ->
-                    ExpenseCard(
-                        expense = expense,
-                        onClick = { onExpenseClick(expense.id) },
-                        modifier = Modifier.padding(bottom = 10.dp)
-                    )
+                    val expenseSyncState = cardSyncStates[expense.id] ?: expense.syncStatus.toSyncVisualState()
+                    key(expense.id) {
+                        ExpenseCard(
+                            expense = expense,
+                            syncVisualState = expenseSyncState,
+                            onClick = { onExpenseClick(expense.id) },
+                            onRetrySyncClick = onRetrySyncClick,
+                            modifier = Modifier.padding(bottom = 10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -631,7 +659,9 @@ private fun OverviewTabContent(
 @Composable
 private fun ExpensesTabContent(
     expenses: List<Expense>,
-    onExpenseClick: (String) -> Unit
+    cardSyncStates: Map<String, SyncVisualState> = emptyMap(),
+    onExpenseClick: (String) -> Unit,
+    onRetrySyncClick: () -> Unit = {}
 ) {
     val grouped = expenses.groupBy { it.date }
 
@@ -640,7 +670,7 @@ private fun ExpensesTabContent(
         contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp)
     ) {
         grouped.forEach { (date, itemsForDate) ->
-            item {
+            item(key = "header_$date") {
                 Text(
                     text = date.uppercase(),
                     fontSize = 12.sp,
@@ -651,10 +681,14 @@ private fun ExpensesTabContent(
                 )
             }
 
-            items(itemsForDate) { expense ->
+            items(itemsForDate, key = { it.id }) { expense ->
+                val expenseSyncState = cardSyncStates[expense.id] ?: expense.syncStatus.toSyncVisualState()
                 ExpenseCard(
                     expense = expense,
-                    onClick = { onExpenseClick(expense.id) }
+                    syncVisualState = expenseSyncState,
+                    onClick = { onExpenseClick(expense.id) },
+                    onRetrySyncClick = onRetrySyncClick,
+                    modifier = Modifier.animateItem()
                 )
             }
         }
@@ -665,8 +699,10 @@ private fun ExpensesTabContent(
 private fun BalancesTabContent(
     epic: Epic,
     expenses: List<Expense>,
+    cardSyncStates: Map<String, SyncVisualState> = emptyMap(),
     onSettleClick: (com.cybernerd404.fairsplit.domain.model.Settlement) -> Unit,
-    onSettledExpenseClick: (Expense) -> Unit = {}
+    onSettledExpenseClick: (Expense) -> Unit = {},
+    onRetrySyncClick: () -> Unit = {}
 ) {
     val pendingSettlements = epic.settlements.filter { it.amount > 0.01 }
         .sortedWith(compareByDescending<com.cybernerd404.fairsplit.domain.model.Settlement> { it.fromMember.isCurrentUser || it.toMember.isCurrentUser }
@@ -762,8 +798,11 @@ private fun BalancesTabContent(
                     )
 
                     settledExpenses.forEach { expense ->
+                        val expenseSyncState = cardSyncStates[expense.id] ?: expense.syncStatus.toSyncVisualState()
                         SettledDebtHistoryCard(
                             expense = expense,
+                            syncVisualState = expenseSyncState,
+                            onRetrySyncClick = onRetrySyncClick,
                             onClick = { onSettledExpenseClick(expense) }
                         )
                     }
@@ -776,6 +815,8 @@ private fun BalancesTabContent(
 @Composable
 private fun SettledDebtHistoryCard(
     expense: Expense,
+    syncVisualState: SyncVisualState = expense.syncStatus.toSyncVisualState(),
+    onRetrySyncClick: () -> Unit = {},
     onClick: () -> Unit = {}
 ) {
     val payer = expense.paidBy
@@ -783,13 +824,15 @@ private fun SettledDebtHistoryCard(
     val payerName = if (payer.isCurrentUser) "You" else payer.name
     val receiverName = if (receiver.isCurrentUser) "You" else receiver.name
     val creatorName = if (expense.createdBy.isCurrentUser) "You" else expense.createdBy.name
+    val settledShape = RoundedCornerShape(16.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(FairSplitColors.PositiveGreen.copy(alpha = 0.06f))
-            .border(1.dp, FairSplitColors.PositiveGreen.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+            .background(FairSplitColors.PositiveGreen.copy(alpha = 0.06f), settledShape)
+            .border(1.dp, FairSplitColors.PositiveGreen.copy(alpha = 0.25f), settledShape)
+            .clip(settledShape)
+            .syncCardAnimation(state = syncVisualState, shape = settledShape)
             .clickable { onClick() }
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -840,12 +883,23 @@ private fun SettledDebtHistoryCard(
         Spacer(modifier = Modifier.width(10.dp))
 
         Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = "₹${expense.amount.toInt()}",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = FairSplitColors.PositiveGreen
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (syncVisualState == SyncVisualState.FAILED || syncVisualState == SyncVisualState.SYNCED_FLASH) {
+                    SyncCardCornerAction(
+                        syncState = syncVisualState,
+                        onRetrySyncClick = onRetrySyncClick
+                    )
+                }
+                Text(
+                    text = "₹${expense.amount.toInt()}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = FairSplitColors.PositiveGreen
+                )
+            }
             Text(
                 text = "Settled",
                 fontSize = 11.sp,
