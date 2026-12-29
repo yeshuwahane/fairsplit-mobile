@@ -30,7 +30,8 @@ actual fun rememberMediaPickerLauncher(
     onImagePicked: (uri: String) -> Unit,
     onPermissionDenied: ((permission: String) -> Unit)?,
     onImagePickedWithBase64: ((uri: String, base64: String?) -> Unit)?,
-    folder: String
+    folder: String,
+    onImageProcessingStarted: ((localPreviewUri: String?) -> Unit)?
 ): MediaPickerLauncher {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -93,6 +94,7 @@ actual fun rememberMediaPickerLauncher(
     // Process picked gallery Uri safely
     fun handlePickedGalleryUri(uri: Uri?) {
         if (uri == null) return
+        onImageProcessingStarted?.invoke(uri.toString())
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 val tempFile = File(context.cacheDir, "gallery_${System.currentTimeMillis()}.jpg")
@@ -106,6 +108,7 @@ actual fun rememberMediaPickerLauncher(
                 Napier.e("Failed to process picked gallery image: ${e.message}", e)
                 withContext(Dispatchers.Main) {
                     onImagePicked(uri.toString())
+                    onImagePickedWithBase64?.invoke(uri.toString(), null)
                 }
             }
         }
@@ -136,6 +139,7 @@ actual fun rememberMediaPickerLauncher(
         if (success && path != null) {
             val file = File(path)
             if (file.exists() && file.length() > 0) {
+                onImageProcessingStarted?.invoke(file.absolutePath)
                 uploadAndDeliverImage(file)
             }
         }

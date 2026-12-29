@@ -70,6 +70,7 @@ data class AddExpenseScreen(
         val note by viewModel.note.collectAsState()
         val saveState by viewModel.saveState.collectAsState()
         val aiParseState by viewModel.aiParseState.collectAsState()
+        val aiStatusText by viewModel.aiStatusText.collectAsState()
         val localModelState by (viewModel.localModelState?.collectAsState() ?: remember { mutableStateOf<LocalModelState>(LocalModelState.NotSupported) })
         val voiceRecognizer = rememberVoiceInputRecognizer()
         val receiptTextExtractor = rememberReceiptTextExtractor()
@@ -84,6 +85,15 @@ data class AddExpenseScreen(
         var isAiScanningReceipt by remember { mutableStateOf(false) }
 
         val mediaLauncher = rememberMediaPickerLauncher(
+            onImageProcessingStarted = { localPreviewUri ->
+                if (!localPreviewUri.isNullOrBlank()) {
+                    viewModel.onReceiptSelected(localPreviewUri)
+                }
+                if (isAiScanningReceipt) {
+                    aiBannerMessage = null
+                    viewModel.startReceiptUploadFeedback("Uploading receipt...")
+                }
+            },
             onImagePicked = { uri ->
                 viewModel.onReceiptSelected(uri)
             },
@@ -91,43 +101,63 @@ data class AddExpenseScreen(
                 viewModel.onReceiptSelected(uri)
                 if (isAiScanningReceipt) {
                     isAiScanningReceipt = false
-                    aiBannerMessage = "Extracting text with on-device ML Kit..."
+                    aiBannerMessage = null
+                    viewModel.startReceiptUploadFeedback("Reading receipt text...")
                     coroutineScope.launch {
-                        val ocrText = try {
-                            receiptTextExtractor.extractText(uri)
-                        } catch (_: Throwable) {
-                            ""
-                        }
-                        aiBannerMessage = if (ocrText.isNotBlank()) {
-                            "Parsing receipt details..."
-                        } else {
-                            "Scanning receipt with AI..."
-                        }
-                        viewModel.parseExpenseWithAi(
-                            rawText = ocrText.ifBlank { null },
-                            sourceType = "RECEIPT",
-                            imageBase64 = if (ocrText.isBlank()) base64 else null,
-                            mimeType = "image/jpeg",
-                            onSuccess = { res ->
-                                aiBannerMessage = if (res.isOfflineFallback) {
-                                    if (localModelState is LocalModelState.Ready) {
-                                        "⚡ On-Device AI: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
-                                    } else {
-                                        "⚡ Offline parsed: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
-                                    }
-                                } else {
-                                    "✨ Receipt parsed! \"${res.description}\" (₹${res.totalAmount.toInt()})"
-                                }
-                            },
-                            onError = { err ->
-                                aiBannerMessage = "AI parsing error: $err"
+                        try {
+                            val fromUri = try {
+                                receiptTextExtractor.extractText(uri)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                ""
                             }
-                        )
+                            val ocrText = if (fromUri.isNotBlank()) {
+                                fromUri
+                            } else if (!base64.isNullOrBlank()) {
+                                try {
+                                    receiptTextExtractor.extractTextFromBase64(base64)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    ""
+                                }
+                            } else {
+                                ""
+                            }
+                            viewModel.updateAiStatusText("Scanning bill with AI...")
+                            viewModel.parseExpenseWithAi(
+                                rawText = ocrText.ifBlank { null },
+                                sourceType = "RECEIPT",
+                                imageBase64 = if (ocrText.isBlank()) base64 else null,
+                                mimeType = "image/jpeg",
+                                onSuccess = { res ->
+                                    aiBannerMessage = if (res.isOfflineFallback) {
+                                        if (localModelState is LocalModelState.Ready) {
+                                            "⚡ On-Device AI: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
+                                        } else {
+                                            "⚡ Offline parsed: \"${res.description}\" (₹${res.totalAmount.toInt()}) — review splits"
+                                        }
+                                    } else {
+                                        "✨ Receipt parsed! \"${res.description}\" (₹${res.totalAmount.toInt()})"
+                                    }
+                                },
+                                onError = { err ->
+                                    aiBannerMessage = "AI parsing error: $err"
+                                }
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            viewModel.resetAiState()
+                            aiBannerMessage = "AI parsing error: ${t.message ?: "Unknown error"}"
+                        }
                     }
                 }
             },
             onPermissionDenied = {
                 isAiScanningReceipt = false
+                viewModel.resetAiState()
             }
         )
 
@@ -186,7 +216,10 @@ data class AddExpenseScreen(
         if (showImagePicker) {
             ImagePickerModal(
                 title = "Attach Bill or Receipt",
-                onDismiss = { showImagePicker = false },
+                onDismiss = {
+                    showImagePicker = false
+                    isAiScanningReceipt = false
+                },
                 onSelectCamera = {
                     showImagePicker = false
                     mediaLauncher.launch(ImageSource.CAMERA)
@@ -521,7 +554,9 @@ data class AddExpenseScreen(
 
                 // AI Status / Feedback Indicator
                 if (aiParseState.isLoading() || voiceRecognizer.isListening || !aiBannerMessage.isNullOrBlank()) {
-                    val isOffline = aiParseState.data?.isOfflineFallback == true || aiBannerMessage?.contains("offline", ignoreCase = true) == true
+                    val isOffline = aiParseState.data?.isOfflineFallback == true ||
+                        aiBannerMessage?.contains("offline", ignoreCase = true) == true ||
+                        aiStatusText?.contains("offline", ignoreCase = true) == true
                     val badgeColor = if (isOffline) Color(0xFFE65100) else MaterialTheme.colorScheme.primary
                     val badgeBg = if (isOffline) Color(0xFFFFF3E0) else MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
                     val badgeBorder = if (isOffline) Color(0xFFFFB74D) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
@@ -540,13 +575,14 @@ data class AddExpenseScreen(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = badgeColor
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "AI is parsing expense & splits...",
+                                    text = aiStatusText ?: "Scanning bill with AI...",
                                     fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    fontWeight = if (isOffline) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (isOffline) Color(0xFFBF360C) else MaterialTheme.colorScheme.onSurface
                                 )
                             } else if (voiceRecognizer.isListening) {
                                 Icon(

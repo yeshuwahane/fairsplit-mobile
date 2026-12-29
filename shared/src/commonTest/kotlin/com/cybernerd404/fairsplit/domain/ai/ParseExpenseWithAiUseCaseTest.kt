@@ -210,4 +210,43 @@ class ParseExpenseWithAiUseCaseTest {
         assertEquals("Rahul", data.paidByName)
         assertEquals(35_050L, data.splits.sumOf { Money.toPaise(it.amount) })
     }
+
+    @Test
+    fun tier2_cloudRequestTimeoutCancellationException_fallsBackToLocalLlmAndEmitsStatus() = runTest {
+        val offlineResponse = """
+            {
+              "description": "Cafe Coffee Day",
+              "totalAmountPaise": 45000,
+              "paidByName": "Yash",
+              "splits": [
+                {"memberName": "Yash", "amountPaise": 22500},
+                {"memberName": "Rahul", "amountPaise": 22500}
+              ]
+            }
+        """.trimIndent()
+        val statusUpdates = mutableListOf<String>()
+        val fakeLlm = FakeLocalExpenseLlmEngine(LocalModelState.Ready) { _, _, _ -> offlineResponse }
+        val useCase = ParseExpenseWithAiUseCase(
+            expenseRepository = FakeExpenseRepository { _, _, _ ->
+                // Simulate Ktor throwing request-timeout CancellationException directly
+                throw kotlinx.coroutines.CancellationException("Request timeout has expired [request_timeout=18000 ms]")
+            },
+            localExpenseLlmEngine = fakeLlm
+        )
+
+        val res = useCase(
+            rawText = "Cafe Coffee Day Total 450.00",
+            sourceType = "RECEIPT",
+            memberNames = listOf("Yash", "Rahul"),
+            onStatusUpdate = { statusUpdates.add(it) }
+        )
+
+        assertTrue(res.isSuccess())
+        val data = res.data!!
+        assertEquals(1, fakeLlm.invokedCount)
+        assertTrue(data.isOfflineFallback)
+        assertEquals("Cafe Coffee Day", data.description)
+        assertEquals(45_000L, data.totalAmountPaise)
+        assertTrue(statusUpdates.any { it.contains("Server slow", ignoreCase = true) })
+    }
 }

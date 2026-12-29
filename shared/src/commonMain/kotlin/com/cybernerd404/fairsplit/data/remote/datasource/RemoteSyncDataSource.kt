@@ -326,8 +326,9 @@ class RemoteSyncDataSourceImpl(
     override suspend fun parseExpenseWithAi(request: com.cybernerd404.fairsplit.data.remote.dto.AiParseExpenseRequest): com.cybernerd404.fairsplit.data.remote.dto.AiParseExpenseResponse {
         val response = client.post("/api/v1/ai/parse-expense") {
             timeout {
-                requestTimeoutMillis = 60_000L
-                socketTimeoutMillis = 60_000L
+                requestTimeoutMillis = 18_000L
+                connectTimeoutMillis = 10_000L
+                socketTimeoutMillis = 18_000L
             }
             attachAuthAndUser()
             setBody(request)

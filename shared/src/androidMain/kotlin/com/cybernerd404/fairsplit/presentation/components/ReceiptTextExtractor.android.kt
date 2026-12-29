@@ -1,7 +1,9 @@
 package com.cybernerd404.fairsplit.presentation.components
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -57,6 +59,38 @@ class AndroidReceiptTextExtractor(
         } catch (e: Exception) {
             Napier.e("Failed to extract text from image: ${e.message}", e)
             ""
+        }
+    }
+
+    override suspend fun extractTextFromBase64(base64: String): String = withContext(Dispatchers.IO) {
+        if (base64.isBlank()) return@withContext ""
+        var bitmap: android.graphics.Bitmap? = null
+        try {
+            val cleanBase64 = if (base64.contains(",")) base64.substringAfter(",") else base64
+            val bytes = Base64.decode(cleanBase64.trim(), Base64.DEFAULT)
+            bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext ""
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+
+            suspendCancellableCoroutine { continuation ->
+                recognizer.process(inputImage)
+                    .addOnSuccessListener { visionText ->
+                        val reconstructed = reconstructReceiptRows(visionText)
+                        if (continuation.isActive) {
+                            continuation.resume(reconstructed.ifBlank { visionText.text })
+                        }
+                    }
+                    .addOnFailureListener { e ->
+                        Napier.e("ML Kit Base64 Text Recognition failed: ${e.message}", e)
+                        if (continuation.isActive) {
+                            continuation.resume("")
+                        }
+                    }
+            }
+        } catch (e: Exception) {
+            Napier.e("Failed to extract text from Base64 receipt image: ${e.message}", e)
+            ""
+        } finally {
+            runCatching { bitmap?.recycle() }
         }
     }
 

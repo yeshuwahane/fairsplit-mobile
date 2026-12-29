@@ -33,7 +33,8 @@ actual fun rememberMediaPickerLauncher(
     onImagePicked: (uri: String) -> Unit,
     onPermissionDenied: ((permission: String) -> Unit)?,
     onImagePickedWithBase64: ((uri: String, base64: String?) -> Unit)?,
-    folder: String
+    folder: String,
+    onImageProcessingStarted: ((localPreviewUri: String?) -> Unit)?
 ): MediaPickerLauncher {
     val coroutineScope = rememberCoroutineScope()
     val syncDataSource = remember {
@@ -57,7 +58,8 @@ actual fun rememberMediaPickerLauncher(
                                 syncDataSource = syncDataSource,
                                 folder = folder,
                                 onImagePicked = onImagePicked,
-                                onImagePickedWithBase64 = onImagePickedWithBase64
+                                onImagePickedWithBase64 = onImagePickedWithBase64,
+                                onImageProcessingStarted = onImageProcessingStarted
                             )
                         } else if (status == PHAuthorizationStatusNotDetermined) {
                             PHPhotoLibrary.requestAuthorization { newStatus ->
@@ -69,7 +71,8 @@ actual fun rememberMediaPickerLauncher(
                                             syncDataSource = syncDataSource,
                                             folder = folder,
                                             onImagePicked = onImagePicked,
-                                            onImagePickedWithBase64 = onImagePickedWithBase64
+                                            onImagePickedWithBase64 = onImagePickedWithBase64,
+                                            onImageProcessingStarted = onImageProcessingStarted
                                         )
                                     } else {
                                         onPermissionDenied?.invoke("Photo Library")
@@ -93,7 +96,8 @@ actual fun rememberMediaPickerLauncher(
                                 syncDataSource = syncDataSource,
                                 folder = folder,
                                 onImagePicked = onImagePicked,
-                                onImagePickedWithBase64 = onImagePickedWithBase64
+                                onImagePickedWithBase64 = onImagePickedWithBase64,
+                                onImageProcessingStarted = onImageProcessingStarted
                             )
                         } else if (status == AVAuthorizationStatusNotDetermined) {
                             AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { granted ->
@@ -105,7 +109,8 @@ actual fun rememberMediaPickerLauncher(
                                             syncDataSource = syncDataSource,
                                             folder = folder,
                                             onImagePicked = onImagePicked,
-                                            onImagePickedWithBase64 = onImagePickedWithBase64
+                                            onImagePickedWithBase64 = onImagePickedWithBase64,
+                                            onImageProcessingStarted = onImageProcessingStarted
                                         )
                                     } else {
                                         onPermissionDenied?.invoke("Camera")
@@ -139,7 +144,8 @@ private fun presentImagePicker(
     syncDataSource: RemoteSyncDataSource?,
     folder: String = "receipts",
     onImagePicked: (String) -> Unit,
-    onImagePickedWithBase64: ((String, String?) -> Unit)? = null
+    onImagePickedWithBase64: ((String, String?) -> Unit)? = null,
+    onImageProcessingStarted: ((String?) -> Unit)? = null
 ) {
     dispatch_async(dispatch_get_main_queue()) {
         val rootViewController = getTopViewController() ?: return@dispatch_async
@@ -156,6 +162,7 @@ private fun presentImagePicker(
                 val fileName = "receipt_ios_${timestamp}.jpg"
 
                 if (image != null) {
+                    onImageProcessingStarted?.invoke(null)
                     val nsData = UIImageJPEGRepresentation(image, 0.72)
                     val base64 = nsData?.base64EncodedStringWithOptions(0u)
                     if (base64 != null && syncDataSource != null) {

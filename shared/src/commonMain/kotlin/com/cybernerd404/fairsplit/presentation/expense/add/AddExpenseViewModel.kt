@@ -7,8 +7,10 @@ import com.cybernerd404.fairsplit.data.utils.DataResource
 import com.cybernerd404.fairsplit.domain.model.*
 import com.cybernerd404.fairsplit.domain.usecase.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class AddExpenseViewModel(
@@ -41,6 +43,9 @@ class AddExpenseViewModel(
 
     private val _aiParseState = MutableStateFlow<DataResource<AiExpenseParseResult>>(DataResource.initial())
     val aiParseState = _aiParseState.asStateFlow()
+
+    private val _aiStatusText = MutableStateFlow<String?>(null)
+    val aiStatusText = _aiStatusText.asStateFlow()
 
     private val _epics = MutableStateFlow<List<Epic>>(emptyList())
     val epics = _epics.asStateFlow()
@@ -216,7 +221,17 @@ class AddExpenseViewModel(
         _note.value = newNote
     }
 
+    fun startReceiptUploadFeedback(message: String = "Uploading receipt...") {
+        _aiParseState.value = DataResource.loading()
+        _aiStatusText.value = message
+    }
+
+    fun updateAiStatusText(message: String?) {
+        _aiStatusText.value = message
+    }
+
     fun resetAiState() {
+        _aiStatusText.value = null
         _aiParseState.value = DataResource.initial()
     }
 
@@ -234,6 +249,11 @@ class AddExpenseViewModel(
 
         screenModelScope.launch {
             _aiParseState.value = DataResource.loading()
+            _aiStatusText.value = if (sourceType.equals("VOICE", ignoreCase = true)) {
+                "Analyzing voice with AI..."
+            } else {
+                "Scanning bill with AI..."
+            }
             try {
                 val result = parseExpenseWithAiUseCase(
                     rawText = rawText,
@@ -241,7 +261,10 @@ class AddExpenseViewModel(
                     promptText = promptText,
                     imageBase64 = imageBase64,
                     mimeType = mimeType,
-                    memberNames = memberNames
+                    memberNames = memberNames,
+                    onStatusUpdate = { status ->
+                        _aiStatusText.value = status
+                    }
                 )
                 _aiParseState.value = result
 
@@ -297,11 +320,16 @@ class AddExpenseViewModel(
                     onError?.invoke(result.error?.message ?: "AI Parsing failed")
                 }
             } catch (e: CancellationException) {
-                throw e
+                if (!currentCoroutineContext().isActive) {
+                    throw e
+                }
+                _aiParseState.value = DataResource.error(e)
+                onError?.invoke(e.message ?: "AI request timed out")
             } catch (t: Throwable) {
                 _aiParseState.value = DataResource.error(t)
                 onError?.invoke(t.message ?: "AI Parsing failed")
             } finally {
+                _aiStatusText.value = null
                 if (_aiParseState.value.isLoading()) {
                     _aiParseState.value = DataResource.initial()
                 }
