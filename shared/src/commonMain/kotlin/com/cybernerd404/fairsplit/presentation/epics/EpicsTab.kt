@@ -294,7 +294,9 @@ private fun EpicFullCard(
     }
 
     val cardShape = RoundedCornerShape(20.dp)
-    val isPendingSkeleton = syncVisualState == SyncVisualState.PENDING || syncVisualState == SyncVisualState.SYNCING
+    val isPendingSkeleton = epic.syncStatus == com.cybernerd404.fairsplit.domain.model.SyncStatus.PENDING_CREATE &&
+        epic.totalSpent == 0.0 &&
+        (syncVisualState == SyncVisualState.PENDING || syncVisualState == SyncVisualState.SYNCING)
 
     Card(
         modifier = modifier

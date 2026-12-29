@@ -162,7 +162,7 @@ class ExpenseRepositoryImpl(
         MockDataProvider.persistToLocalDatabase()
 
         // 3. Trigger asynchronous background sync
-        outboxSyncManager?.triggerSync()
+        outboxSyncManager?.triggerSync(bypassBackoff = true)
 
         // 4. Return immediately so the UI is responsive offline!
         newExpense
@@ -267,7 +267,7 @@ class ExpenseRepositoryImpl(
         )
         LocalDatabase.enqueueOutboxItem(actOutboxItem)
 
-        outboxSyncManager?.triggerSync()
+        outboxSyncManager?.triggerSync(bypassBackoff = true)
 
         updatedExpense
     }
@@ -325,7 +325,7 @@ class ExpenseRepositoryImpl(
             )
             LocalDatabase.enqueueOutboxItem(actOutboxItem)
 
-            outboxSyncManager?.triggerSync()
+            outboxSyncManager?.triggerSync(bypassBackoff = true)
         }
 
         true
@@ -442,7 +442,7 @@ class ExpenseRepositoryImpl(
         )
         LocalDatabase.enqueueOutboxItem(actOutboxItem)
 
-        outboxSyncManager?.triggerSync()
+        outboxSyncManager?.triggerSync(bypassBackoff = true)
 
         transaction
     }

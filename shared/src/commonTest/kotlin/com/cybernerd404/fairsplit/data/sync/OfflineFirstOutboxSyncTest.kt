@@ -566,4 +566,43 @@ class OfflineFirstOutboxSyncTest {
         assertEquals(1, finalExpenses.size)
         assertEquals(SyncStatus.SYNCED, finalExpenses[0].syncStatus)
     }
+
+    @Test
+    fun pendingExpensePropagatesPendingAndFailedVisualStateToParentEpic_andDeleteEpicPreventsReappearing() = runTest {
+        fakeRemote.isOffline = false
+        epicRepository.createEpic("Synced Group", listOf("Yash", "Rahul"))
+        outboxSyncManager.flushOutbox()
+        val syncedEpic = MockDataProvider.allEpics.first()
+        assertEquals(SyncStatus.SYNCED, syncedEpic.syncStatus)
+
+        // Add an offline expense inside the already-synced Epic -> parent Epic card must show PENDING
+        fakeRemote.isOffline = true
+        val payer = syncedEpic.members.first { it.isCurrentUser }
+        expenseRepository.addExpense(
+            epicId = syncedEpic.id,
+            title = "Taxi",
+            amount = 250.0,
+            payerId = payer.id,
+            participantIds = syncedEpic.members.map { it.id },
+            category = ExpenseCategory.FOOD,
+            note = null,
+            receiptUrl = null
+        )
+        assertEquals(SyncVisualState.PENDING, outboxSyncManager.cardSyncStates.value[syncedEpic.id])
+
+        // Fail 3 times -> parent Epic card shows FAILED
+        repeat(3) { outboxSyncManager.flushOutbox() }
+        assertEquals(SyncVisualState.FAILED, outboxSyncManager.cardSyncStates.value[syncedEpic.id])
+
+        // Deleting an already-synced Epic queues DELETE_EPIC, prevents getEpics() from restoring it, and flushes to backend
+        val delRes = epicRepository.deleteEpic(syncedEpic.id)
+        assertTrue(delRes.isSuccess())
+        assertTrue(MockDataProvider.allEpics.none { it.id == syncedEpic.id })
+
+        fakeRemote.isOffline = false
+        // Even if getEpics runs before outbox finishes, pending DELETE_EPIC filters it out; then flush deletes on server
+        val epicsBeforeFlush = epicRepository.getEpics().data.orEmpty()
+        assertTrue(epicsBeforeFlush.none { it.id == syncedEpic.id })
+        assertTrue(fakeRemote.serverEpics.none { it.id == syncedEpic.id })
+    }
 }

@@ -56,7 +56,7 @@ class HomeViewModel(
 
     private fun seedFromLocalCache() {
         val cachedEpics = MockDataProvider.allEpics.toList().filter { it.status == EpicStatus.ACTIVE }
-        if (cachedEpics.isNotEmpty() || LocalDatabase.isDatabaseInitialized()) {
+        if (cachedEpics.isNotEmpty()) {
             val distinct = cachedEpics.distinctBy {
                 if (it.inviteCode.isNotBlank()) it.inviteCode.lowercase() else it.id
             }
@@ -80,6 +80,10 @@ class HomeViewModel(
             ) { activeEpics, expensesMap ->
                 activeEpics to expensesMap
             }.collect { (activeEpics, expensesMap) ->
+                // Emit immediately whenever cached/local Epics exist (or once overview already loaded)
+                if (activeEpics.isEmpty() && _overviewState.value.data == null) {
+                    return@collect
+                }
                 val distinctEpics = activeEpics.distinctBy {
                     if (it.inviteCode.isNotBlank()) it.inviteCode.lowercase() else it.id
                 }
@@ -109,14 +113,19 @@ class HomeViewModel(
             if (_overviewState.value.data == null) {
                 seedFromLocalCache()
             }
-            if (_overviewState.value.data == null) {
+            val hasLocalEpics = MockDataProvider.allEpics.any { it.status == EpicStatus.ACTIVE }
+            if (_overviewState.value.data == null && !hasLocalEpics) {
                 _overviewState.value = DataResource.loading()
             }
             val result = getHomeOverviewUseCase()
             val hasPendingLocal = MockDataProvider.allEpics.toList().any { it.syncStatus != SyncStatus.SYNCED } ||
                 MockDataProvider.expensesByEpicId.values.map { it.toList() }.flatten().any { it.syncStatus != SyncStatus.SYNCED }
-            if (!hasPendingLocal && (result.isSuccess() || _overviewState.value.data == null)) {
-                _overviewState.value = result
+            if (!hasPendingLocal) {
+                if (result.isSuccess() && result.data != null) {
+                    _overviewState.value = result
+                } else if (_overviewState.value.data == null && MockDataProvider.allEpics.isEmpty()) {
+                    _overviewState.value = result
+                }
             }
         }
     }
@@ -124,12 +133,16 @@ class HomeViewModel(
     fun refresh() {
         screenModelScope.launch {
             _isRefreshing.value = true
-            outboxSyncManager?.triggerSync()
+            outboxSyncManager?.triggerSync(bypassBackoff = true)
             val result = getHomeOverviewUseCase()
             val hasPendingLocal = MockDataProvider.allEpics.toList().any { it.syncStatus != SyncStatus.SYNCED } ||
                 MockDataProvider.expensesByEpicId.values.map { it.toList() }.flatten().any { it.syncStatus != SyncStatus.SYNCED }
-            if (!hasPendingLocal && (result.isSuccess() || _overviewState.value.data == null)) {
-                _overviewState.value = result
+            if (!hasPendingLocal) {
+                if (result.isSuccess() && result.data != null) {
+                    _overviewState.value = result
+                } else if (_overviewState.value.data == null && MockDataProvider.allEpics.isEmpty()) {
+                    _overviewState.value = result
+                }
             }
             _isRefreshing.value = false
         }

@@ -15,7 +15,9 @@ import com.cybernerd404.fairsplit.data.local.compressReceiptImageFile
 import com.cybernerd404.fairsplit.data.local.savePendingReceiptBytes
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
 import io.github.aakira.napier.Napier
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.mp.KoinPlatformTools
@@ -24,6 +26,7 @@ import java.io.FileOutputStream
 
 private const val PREFS_MEDIA = "fairsplit_media_prefs"
 private const val KEY_PENDING_CAM = "key_pending_camera_path"
+private val mediaUploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 @Composable
 actual fun rememberMediaPickerLauncher(
@@ -46,8 +49,9 @@ actual fun rememberMediaPickerLauncher(
     }
 
     // Helper to compress image, upload to Supabase via backend, or persist offline for OutboxSyncManager
+    // Runs on mediaUploadScope so closing a modal or navigating never cancels an in-flight upload
     fun uploadAndDeliverImage(file: File, fallbackUri: String? = null) {
-        coroutineScope.launch(Dispatchers.IO) {
+        mediaUploadScope.launch {
             val compressedBytes = try {
                 if (file.exists() && file.length() > 0) compressReceiptImageFile(file) else null
             } catch (e: Exception) {
@@ -95,7 +99,7 @@ actual fun rememberMediaPickerLauncher(
     fun handlePickedGalleryUri(uri: Uri?) {
         if (uri == null) return
         onImageProcessingStarted?.invoke(uri.toString())
-        coroutineScope.launch(Dispatchers.IO) {
+        mediaUploadScope.launch {
             try {
                 val tempFile = File(context.cacheDir, "gallery_${System.currentTimeMillis()}.jpg")
                 context.contentResolver.openInputStream(uri)?.use { input ->

@@ -66,7 +66,7 @@ class EpicsViewModel(
     fun refresh() {
         screenModelScope.launch {
             _isRefreshing.value = true
-            outboxSyncManager?.triggerSync()
+            outboxSyncManager?.triggerSync(bypassBackoff = true)
             val result = getEpicsUseCase(_selectedStatus.value)
             if (result.isSuccess() || _epicsState.value.data == null) {
                 _epicsState.value = result

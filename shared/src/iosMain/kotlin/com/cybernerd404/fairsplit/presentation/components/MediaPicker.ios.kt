@@ -6,7 +6,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import com.cybernerd404.fairsplit.data.local.saveIosPendingReceiptData
 import com.cybernerd404.fairsplit.data.remote.datasource.RemoteSyncDataSource
 import io.github.aakira.napier.Napier
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.koin.mp.KoinPlatformTools
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
@@ -27,6 +29,7 @@ import platform.darwin.dispatch_get_main_queue
 
 // Strong reference to prevent ARC deallocation while UIImagePickerController is active
 private var activePickerDelegate: NSObject? = null
+private val iosMediaUploadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
 @Composable
 actual fun rememberMediaPickerLauncher(
@@ -166,7 +169,7 @@ private fun presentImagePicker(
                     val nsData = UIImageJPEGRepresentation(image, 0.72)
                     val base64 = nsData?.base64EncodedStringWithOptions(0u)
                     if (base64 != null && syncDataSource != null) {
-                        coroutineScope.launch(Dispatchers.Default) {
+                        iosMediaUploadScope.launch {
                             val remoteUrl = syncDataSource.uploadImage(fileName, base64, "image/jpeg", folder)
                             val finalUri = remoteUrl ?: saveIosPendingReceiptData(nsData, fileName) ?: fileName
                             dispatch_async(dispatch_get_main_queue()) {

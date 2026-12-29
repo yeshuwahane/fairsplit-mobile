@@ -76,8 +76,9 @@ fun SyncCardCornerAction(
     restedContent: @Composable () -> Unit = {}
 ) {
     val visualKey = when (syncState) {
-        SyncVisualState.FAILED -> 2
-        SyncVisualState.SYNCED_FLASH -> 1
+        SyncVisualState.FAILED -> 3
+        SyncVisualState.SYNCED_FLASH -> 2
+        SyncVisualState.PENDING, SyncVisualState.SYNCING -> 1
         else -> 0
     }
 
@@ -88,7 +89,7 @@ fun SyncCardCornerAction(
         modifier = modifier
     ) { key ->
         when (key) {
-            2 -> {
+            3 -> {
                 val clickMod = if (onRetrySyncClick != null) {
                     Modifier
                         .clip(CircleShape)
@@ -112,7 +113,7 @@ fun SyncCardCornerAction(
                 }
             }
 
-            1 -> {
+            2 -> {
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -125,6 +126,22 @@ fun SyncCardCornerAction(
                         contentDescription = "Synced",
                         tint = FairSplitColors.PositiveGreen,
                         modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+
+            1 -> {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(SyncAmberColor.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.8.dp,
+                        color = SyncAmberColor
                     )
                 }
             }

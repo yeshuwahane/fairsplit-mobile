@@ -123,22 +123,14 @@ class OutboxSyncManager(
         )
 
         val activeIds = _activeTargetIds.value
+        val activeEpicIds = activeIds.map { MockDataProvider.resolveEpicId(it) }.toSet()
         val flashIds = _recentlySyncedIds.value
         val queuedTargetIds = meaningfulItems.map { it.targetId }.toSet()
+        val queuedEpicIds = meaningfulItems.mapNotNull { item ->
+            item.epicId?.takeIf { it.isNotBlank() }?.let { MockDataProvider.resolveEpicId(it) }
+        }.toSet()
         val stateMap = mutableMapOf<String, SyncVisualState>()
 
-        epicsSnapshot.forEach { epic ->
-            val state = resolveEntityVisualState(
-                id = epic.id,
-                status = epic.syncStatus,
-                activeIds = activeIds,
-                flashIds = flashIds,
-                queuedTargetIds = queuedTargetIds
-            )
-            if (state != SyncVisualState.IDLE) {
-                stateMap[epic.id] = state
-            }
-        }
         expensesSnapshot.forEach { expense ->
             val state = resolveEntityVisualState(
                 id = expense.id,
@@ -151,6 +143,39 @@ class OutboxSyncManager(
                 stateMap[expense.id] = state
             }
         }
+
+        epicsSnapshot.forEach { epic ->
+            val resolvedEpicId = MockDataProvider.resolveEpicId(epic.id)
+            val epicOwnState = resolveEntityVisualState(
+                id = epic.id,
+                status = epic.syncStatus,
+                activeIds = activeIds,
+                flashIds = flashIds,
+                queuedTargetIds = queuedTargetIds
+            )
+            val epicExpenses = expensesSnapshot.filter {
+                MockDataProvider.resolveEpicId(it.epicId) == resolvedEpicId || it.epicId == epic.id
+            }
+            val childStates = epicExpenses.mapNotNull { stateMap[it.id] }
+            val hasPendingOutboxForEpic = resolvedEpicId in queuedEpicIds || epic.id in queuedEpicIds
+            val hasActiveOutboxForEpic = resolvedEpicId in activeEpicIds || epic.id in activeEpicIds
+
+            val aggregateState = when {
+                epicOwnState == SyncVisualState.FAILED || childStates.any { it == SyncVisualState.FAILED } ->
+                    SyncVisualState.FAILED
+                epicOwnState == SyncVisualState.SYNCING || hasActiveOutboxForEpic || childStates.any { it == SyncVisualState.SYNCING } ->
+                    SyncVisualState.SYNCING
+                epicOwnState == SyncVisualState.PENDING || hasPendingOutboxForEpic || childStates.any { it == SyncVisualState.PENDING } ->
+                    SyncVisualState.PENDING
+                epicOwnState == SyncVisualState.SYNCED_FLASH || childStates.any { it == SyncVisualState.SYNCED_FLASH } ->
+                    SyncVisualState.SYNCED_FLASH
+                else -> SyncVisualState.IDLE
+            }
+            if (aggregateState != SyncVisualState.IDLE) {
+                stateMap[epic.id] = aggregateState
+            }
+        }
+
         flashIds.forEach { id ->
             if (id !in stateMap) {
                 stateMap[id] = SyncVisualState.SYNCED_FLASH
@@ -213,15 +238,20 @@ class OutboxSyncManager(
     }
 
     /**
-     * Non-blocking trigger to flush the outbox in the background with exponential backoff
-     * when the server is unreachable or cold-starting.
+     * Non-blocking trigger to flush the outbox in the background.
+     * User-initiated writes pass [bypassBackoff] = true so new mutations (e.g. delete/add)
+     * flush immediately instead of waiting behind an earlier retry backoff timer.
      */
-    fun triggerSync() {
-        val now = currentTimeMillis()
-        if (now < nextBackgroundRetryAtMs) {
-            refreshSyncUiState()
-            Napier.d(tag = "FAIRSPLIT_SYNC", message = "Skipping background triggerSync during backoff window")
-            return
+    fun triggerSync(bypassBackoff: Boolean = false) {
+        if (bypassBackoff) {
+            prepareManualRetry()
+        } else {
+            val now = currentTimeMillis()
+            if (now < nextBackgroundRetryAtMs) {
+                refreshSyncUiState()
+                Napier.d(tag = "FAIRSPLIT_SYNC", message = "Skipping background triggerSync during backoff window")
+                return
+            }
         }
         scope.launch {
             flushOutbox()
@@ -287,7 +317,8 @@ class OutboxSyncManager(
                     val fallbackPendingStatus = captureFallbackPendingStatus(nextItem)
                     _activeTargetIds.value = setOfNotNull(
                         nextItem.targetId,
-                        MockDataProvider.resolveEpicId(nextItem.targetId),
+                        nextItem.epicId,
+                        MockDataProvider.resolveEpicId(nextItem.epicId ?: nextItem.targetId),
                         MockDataProvider.resolveExpenseId(nextItem.targetId)
                     )
                     setTargetSyncStatus(nextItem, SyncStatus.SYNCING)
@@ -578,7 +609,7 @@ class OutboxSyncManager(
                 exp.syncStatus != SyncStatus.SYNCED
             if (isMatchingSettlement) {
                 list[idx] = exp.copy(syncStatus = SyncStatus.SYNCED)
-                markRecentlySynced(exp.id)
+                markRecentlySynced(epicId, exp.id)
                 changed = true
             }
         }
@@ -864,6 +895,6 @@ class OutboxSyncManager(
         }
 
         MockDataProvider.persistToLocalDatabase()
-        markRecentlySynced(oldExpenseId, newExpenseId)
+        markRecentlySynced(epicId, oldExpenseId, newExpenseId)
     }
 }

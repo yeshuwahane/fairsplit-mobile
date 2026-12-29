@@ -166,6 +166,9 @@ class RemoteSyncDataSourceImpl(
         val response = client.delete("/api/v1/sync/epics/$id") {
             attachAuthAndUser()
         }
+        if (response.status == HttpStatusCode.NotFound || response.status == HttpStatusCode.NoContent) {
+            return true
+        }
         response.ensureSuccessOrThrowUnauthorized()
         return response.body<ApiResponse<Boolean>>().data ?: true
     }
@@ -203,6 +206,9 @@ class RemoteSyncDataSourceImpl(
     override suspend fun deleteExpense(epicId: String, expenseId: String): Boolean {
         val response = client.delete("/api/v1/sync/epics/$epicId/expenses/$expenseId") {
             attachAuthAndUser()
+        }
+        if (response.status == HttpStatusCode.NotFound || response.status == HttpStatusCode.NoContent) {
+            return true
         }
         response.ensureSuccessOrThrowUnauthorized()
         return response.body<ApiResponse<Boolean>>().data ?: true

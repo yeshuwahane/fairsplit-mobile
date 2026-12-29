@@ -140,18 +140,18 @@ object HomeTab : Tab {
                     .pullRefresh(pullRefreshState)
             ) {
                 when {
-                overviewState.isLoading() -> {
+                overviewState.data == null && overviewState.isLoading() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
-                overviewState.isError() -> {
+                overviewState.data == null && overviewState.isError() -> {
                     ErrorState(
                         message = overviewState.error?.message ?: "Failed to load overview",
                         onRetry = { viewModel.loadData() }
                     )
                 }
-                overviewState.isSuccess() && overviewState.data != null -> {
+                overviewState.data != null -> {
                     val data = overviewState.data!!
 
                     LazyColumn(
@@ -372,14 +372,6 @@ object HomeTab : Tab {
                 }
             }
 
-            HomeCenterSyncOverlay(
-                activeEpics = overviewState.data?.activeEpics ?: emptyList(),
-                cardSyncStates = cardSyncStates,
-                isOfflineOrBackedOff = syncState.isOfflineOrBackedOff && !syncState.isSyncing,
-                onRetryClick = { viewModel.retrySyncNow() },
-                modifier = Modifier.align(Alignment.Center)
-            )
-
             PullRefreshIndicator(
                 refreshing = isRefreshing,
                 state = pullRefreshState,
@@ -450,7 +442,9 @@ private fun EpicSummaryCard(
     }
 
     val cardShape = RoundedCornerShape(20.dp)
-    val isPendingSkeleton = syncVisualState == SyncVisualState.PENDING || syncVisualState == SyncVisualState.SYNCING
+    val isPendingSkeleton = epic.syncStatus == com.cybernerd404.fairsplit.domain.model.SyncStatus.PENDING_CREATE &&
+        epic.totalSpent == 0.0 &&
+        (syncVisualState == SyncVisualState.PENDING || syncVisualState == SyncVisualState.SYNCING)
 
     Card(
         modifier = modifier

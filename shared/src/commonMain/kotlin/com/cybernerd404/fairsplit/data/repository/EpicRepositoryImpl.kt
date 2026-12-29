@@ -49,7 +49,14 @@ class EpicRepositoryImpl(
 
             val remoteEpics = syncDataSource?.getEpics()
             if (remoteEpics != null) {
-                val rDomainList = remoteEpics.map { it.toDomain() }
+                val pendingDeleteIds = LocalDatabase.getOutboxItems()
+                    .filter { it.action == OutboxAction.DELETE_EPIC }
+                    .flatMap { listOfNotNull(it.targetId, it.epicId, MockDataProvider.resolveEpicId(it.targetId)) }
+                    .toSet()
+
+                val rDomainList = remoteEpics
+                    .map { it.toDomain() }
+                    .filter { it.id !in pendingDeleteIds }
 
                 // Non-destructive upsert:
                 // Preserve local pending epics FIRST so newly created groups stay at the top
@@ -228,7 +235,7 @@ class EpicRepositoryImpl(
         MockDataProvider.emitReactiveFlows()
 
         // 3. Trigger asynchronous background sync non-blockingly
-        outboxSyncManager?.triggerSync()
+        outboxSyncManager?.triggerSync(bypassBackoff = true)
 
         // 4. Return success immediately so the UI pops back to Home without waiting for Render
         draftEpic
@@ -393,22 +400,49 @@ class EpicRepositoryImpl(
     }
 
     override suspend fun deleteEpic(epicId: String): DataResource<Boolean> = safeApiCall {
-        MockDataProvider.allEpics.removeAll { it.id == epicId }
+        val resolvedId = MockDataProvider.resolveEpicId(epicId)
+        val matchIds = setOf(epicId, resolvedId)
+
+        MockDataProvider.allEpics.removeAll { it.id in matchIds }
         MockDataProvider.expensesByEpicId.remove(epicId)
-        MockDataProvider.allActivities.removeAll { it.epicId == epicId }
+        MockDataProvider.expensesByEpicId.remove(resolvedId)
+        MockDataProvider.allActivities.removeAll { it.epicId in matchIds }
+        LocalDatabase.deleteExpensesForEpic(epicId)
+        if (resolvedId != epicId) {
+            LocalDatabase.deleteExpensesForEpic(resolvedId)
+        }
         MockDataProvider.recalculateGlobalSummary()
         MockDataProvider.persistToLocalDatabase()
 
-        val outboxItem = SyncOutboxItem(
-            id = "outbox_del_epic_${epicId}_${currentTimeMillis()}",
-            action = OutboxAction.DELETE_EPIC,
-            targetId = epicId,
-            epicId = epicId,
-            payloadJson = epicId,
-            timestamp = currentTimeMillis()
-        )
-        LocalDatabase.enqueueOutboxItem(outboxItem)
-        outboxSyncManager?.triggerSync()
+        val activeIds = outboxSyncManager?.cardSyncStates?.value?.entries
+            ?.filter { it.value == com.cybernerd404.fairsplit.presentation.components.SyncVisualState.SYNCING }
+            ?.map { it.key }
+            ?.toSet()
+            .orEmpty()
+        val hasUnsyncedCreate = LocalDatabase.getOutboxItems().any {
+            it.action == OutboxAction.CREATE_EPIC &&
+                (it.targetId in matchIds || it.epicId in matchIds)
+        }
+        val createIsCurrentlyInFlight = matchIds.any { it in activeIds }
+
+        // Remove stale pending CREATE/UPDATE/EXPENSE/ACTIVITY items for this deleted epic
+        LocalDatabase.getOutboxItems()
+            .filter { (it.targetId in matchIds || it.epicId in matchIds) && it.action != OutboxAction.DELETE_EPIC }
+            .forEach { LocalDatabase.removeOutboxItem(it.id) }
+
+        // Only skip DELETE_EPIC if CREATE_EPIC was still unstarted locally; otherwise enqueue backend delete
+        if (!hasUnsyncedCreate || createIsCurrentlyInFlight) {
+            val outboxItem = SyncOutboxItem(
+                id = "outbox_del_epic_${resolvedId}_${currentTimeMillis()}",
+                action = OutboxAction.DELETE_EPIC,
+                targetId = resolvedId,
+                epicId = resolvedId,
+                payloadJson = resolvedId,
+                timestamp = currentTimeMillis()
+            )
+            LocalDatabase.enqueueOutboxItem(outboxItem)
+        }
+        outboxSyncManager?.triggerSync(bypassBackoff = true)
         true
     }
 
@@ -433,7 +467,7 @@ class EpicRepositoryImpl(
             timestamp = currentTimeMillis()
         )
         LocalDatabase.enqueueOutboxItem(outboxItem)
-        outboxSyncManager?.triggerSync()
+        outboxSyncManager?.triggerSync(bypassBackoff = true)
         updated
     }
 
