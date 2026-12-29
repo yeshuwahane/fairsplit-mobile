@@ -191,6 +191,34 @@ object OfflineReceiptHeuristicParser {
         return numbersInText.any { abs(it - amountRupees) <= 1.0 }
     }
 
+    /**
+     * Guards against offline LLMs stripping decimal points or returning paise/cents
+     * in the rupee field (e.g., "505.00" -> 50500). If [candidateRupees] is ~100x
+     * a rupee number grounded in [rawText] and [candidateRupees] itself does not
+     * appear as an explicit decimal/keyword currency amount in [rawText], scales it
+     * back down by 100x (50500 -> 505.0).
+     */
+    fun normalizeLlmRupeeAmount(candidateRupees: Double, rawText: String): Double {
+        if (candidateRupees <= 0.0) return 0.0
+        val numbersInText = rawText.lines()
+            .flatMap { extractPositiveNumbers(it) }
+        val directGrounded = numbersInText.any { abs(it.value - candidateRupees) <= 0.5 }
+        val rescaled = candidateRupees / 100.0
+        if (candidateRupees >= 100.0 && rescaled >= 1.0) {
+            val rescaledGrounded = numbersInText.any { abs(it.value - rescaled) <= 0.05 }
+            if (rescaledGrounded && !directGrounded) {
+                return rescaled
+            }
+            // Even if an integer 50500 matched some non-decimal artifact, prefer an exact decimal match like 505.00
+            val exactDecimalRescaled = numbersInText.any { it.hasDecimal && abs(it.value - rescaled) <= 0.05 }
+            val exactDecimalDirect = numbersInText.any { it.hasDecimal && abs(it.value - candidateRupees) <= 0.05 }
+            if (exactDecimalRescaled && !exactDecimalDirect) {
+                return rescaled
+            }
+        }
+        return candidateRupees
+    }
+
     private data class ParsedNumber(val value: Double, val hasDecimal: Boolean)
 
     private fun extractKeywordTotalPaise(lines: List<String>): Long? {
@@ -213,11 +241,14 @@ object OfflineReceiptHeuristicParser {
     }
 
     private fun extractPositiveNumbers(line: String): List<ParsedNumber> {
-        // Match standalone currency/decimal/integer numbers; avoid negative discounts (-10.50) and IDs (HSN-21069099)
-        val regex = Regex("""(?:^|[\s:₹$])(?:₹|rs\.?|inr|\$)?\s*([0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]{1,6})(\.[0-9]{1,2})?(?=$|\s|[^0-9A-Za-z.-])""", RegexOption.IGNORE_CASE)
+        // Thousands groups MUST end in 3 digits (1,250 or 1,23,456), while trailing ,dd (505,00) is a decimal comma!
+        val regex = Regex(
+            """(?:^|[\s:₹$])(?:₹|rs\.?|inr|\$)?\s*([0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3}|[0-9]{1,6})([.,][0-9]{1,2})?(?=$|\s|[^0-9A-Za-z.,-])""",
+            RegexOption.IGNORE_CASE
+        )
         return regex.findAll(line).mapNotNull { match ->
             val intPart = match.groupValues[1].replace(",", "")
-            val decPart = match.groupValues[2]
+            val decPart = match.groupValues[2].replace(",", ".")
             val fullStr = intPart + decPart
             val value = fullStr.toDoubleOrNull() ?: return@mapNotNull null
             ParsedNumber(value = value, hasDecimal = decPart.isNotEmpty())

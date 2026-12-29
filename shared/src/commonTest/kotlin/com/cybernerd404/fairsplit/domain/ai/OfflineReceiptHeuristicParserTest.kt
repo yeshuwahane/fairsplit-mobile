@@ -76,4 +76,35 @@ class OfflineReceiptHeuristicParserTest {
         assertEquals(3, result.splits.size)
         assertEquals(35050L, result.splits.sumOf { kotlin.math.round(it.amount * 100.0).toLong() })
     }
+
+    @Test
+    fun parse505Point00_returns505Not50500_forReceiptCommaDecimalAndLlmNormalization() {
+        val dotReceipt = OfflineReceiptHeuristicParser.parse(
+            rawText = "Urban Cafe\nSub Total 480.00\nGrand Total 505.00",
+            sourceType = "RECEIPT",
+            memberNames = listOf("Yash", "Rahul")
+        )
+        assertEquals(505.0, dotReceipt.totalAmount)
+        assertEquals(50_500L, dotReceipt.totalAmountPaise)
+
+        val commaOcrReceipt = OfflineReceiptHeuristicParser.parse(
+            rawText = "Urban Cafe\nGrand Total 505,00",
+            sourceType = "RECEIPT",
+            memberNames = listOf("Yash", "Rahul")
+        )
+        assertEquals(505.0, commaOcrReceipt.totalAmount)
+        assertEquals(50_500L, commaOcrReceipt.totalAmountPaise)
+
+        val voiceResult = OfflineReceiptHeuristicParser.parse(
+            rawText = "Dinner 505.00",
+            sourceType = "VOICE",
+            memberNames = listOf("Yash", "Rahul")
+        )
+        assertEquals(505.0, voiceResult.totalAmount)
+        assertEquals(50_500L, voiceResult.totalAmountPaise)
+
+        // If Qwen returned 50500 instead of 505.00, normalizeLlmRupeeAmount scales it back to 505.0
+        assertEquals(505.0, OfflineReceiptHeuristicParser.normalizeLlmRupeeAmount(50500.0, "Grand Total 505.00"))
+        assertEquals(505.0, OfflineReceiptHeuristicParser.normalizeLlmRupeeAmount(505.0, "Grand Total 505.00"))
+    }
 }

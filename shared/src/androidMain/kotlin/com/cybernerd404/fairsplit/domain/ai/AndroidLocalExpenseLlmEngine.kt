@@ -39,6 +39,7 @@ private const val MAX_INPUT_TOKENS = 1000 // Reserve at least 280 tokens for JSO
 @Serializable
 private data class OfflineLlmParseResponse(
     val description: String = "",
+    val amount: Double? = null,
     val totalAmount: Double? = null,
     val totalAmountPaise: Long? = null,
     val paidByName: String? = null,
@@ -262,11 +263,13 @@ class AndroidLocalExpenseLlmEngine(
                 val dto = json.decodeFromString<OfflineLlmParseResponse>(sanitizedJson)
                 val isVoice = sourceType.equals("VOICE", ignoreCase = true)
 
-                val llmAmountRupees = when {
+                val rawLlmRupees = when {
+                    dto.amount != null && dto.amount > 0.0 -> dto.amount
                     dto.totalAmount != null && dto.totalAmount > 0.0 -> dto.totalAmount
                     dto.totalAmountPaise != null && dto.totalAmountPaise > 0L -> dto.totalAmountPaise / 100.0
                     else -> 0.0
                 }
+                val llmAmountRupees = OfflineReceiptHeuristicParser.normalizeLlmRupeeAmount(rawLlmRupees, rawText)
                 val llmPaise = (llmAmountRupees * 100.0).roundToLong().coerceAtLeast(0L)
 
                 val keywordReceiptPaise = if (!isVoice) {
@@ -387,9 +390,9 @@ class AndroidLocalExpenseLlmEngine(
         return """
             <|im_start|>system
             Extract expense JSON from the input.
-            Schema: {"description":"merchant or item","totalAmount":0.0,"paidByName":null,"splitWith":[]}
+            Schema: {"description":"merchant or item","amount":0.00,"paidByName":null,"splitWith":[]}
             Rules:
-            - totalAmount: exact final bill or paid total in rupees (never phone, GST, HSN, or invoice numbers). Use 0 if unknown.
+            - amount: exact final payable bill total in rupees as a decimal number (for example, 505.00 for ₹505.00 — preserve the decimal point, NEVER multiply by 100 into paise, and never use phone/GST/HSN/invoice numbers). Use 0.0 if unknown.
             - paidByName: exact name from Members or null.
             - splitWith: Member names splitting this expense, or [] for everyone.
             Output ONLY valid JSON.<|im_end|>
